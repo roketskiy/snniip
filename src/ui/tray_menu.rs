@@ -1,6 +1,13 @@
 //! Pure CPU-SDF + GDI layered popup menu for the system tray (zero D3D11/D2D overhead).
+//!
+//! Uses `WS_EX_NOACTIVATE` + `SW_SHOWNOACTIVATE` so opening the menu never steals focus from
+//! the Windows 11 system tray overflow flyout (`TopLevelWindowForOverflowXamlIsland`), paired with
+//! a 60ms foreground/visibility guard timer and short-lived LL mouse/keyboard hooks for reliable dismissal.
 
 use std::ptr;
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::Ordering;
 
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Foundation::HWND;
@@ -55,42 +62,64 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_UP;
 use windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW;
+use windows::Win32::UI::WindowsAndMessaging::CallNextHookEx;
 use windows::Win32::UI::WindowsAndMessaging::CreateWindowExW;
 use windows::Win32::UI::WindowsAndMessaging::DefWindowProcW;
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 use windows::Win32::UI::WindowsAndMessaging::DispatchMessageW;
 use windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetMessageW;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
+use windows::Win32::UI::WindowsAndMessaging::HHOOK;
 use windows::Win32::UI::WindowsAndMessaging::IDC_ARROW;
 use windows::Win32::UI::WindowsAndMessaging::IDC_HAND;
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+use windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT;
+use windows::Win32::UI::WindowsAndMessaging::KillTimer;
 use windows::Win32::UI::WindowsAndMessaging::LoadCursorW;
+use windows::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE;
 use windows::Win32::UI::WindowsAndMessaging::MSG;
+use windows::Win32::UI::WindowsAndMessaging::MSLLHOOKSTRUCT;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::Win32::UI::WindowsAndMessaging::PostQuitMessage;
 use windows::Win32::UI::WindowsAndMessaging::RegisterClassExW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
 use windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE;
 use windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
 use windows::Win32::UI::WindowsAndMessaging::SetCursor;
-use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowPos;
+use windows::Win32::UI::WindowsAndMessaging::SetWindowsHookExW;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows::Win32::UI::WindowsAndMessaging::TranslateMessage;
 use windows::Win32::UI::WindowsAndMessaging::ULW_ALPHA;
+use windows::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx;
 use windows::Win32::UI::WindowsAndMessaging::UpdateLayeredWindow;
-use windows::Win32::UI::WindowsAndMessaging::WA_INACTIVE;
-use windows::Win32::UI::WindowsAndMessaging::WM_ACTIVATE;
+use windows::Win32::UI::WindowsAndMessaging::WH_KEYBOARD_LL;
+use windows::Win32::UI::WindowsAndMessaging::WH_MOUSE_LL;
+use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+use windows::Win32::UI::WindowsAndMessaging::WM_CANCELMODE;
 use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
-use windows::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS;
+use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN;
 use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
+use windows::Win32::UI::WindowsAndMessaging::WM_MBUTTONDOWN;
+use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEACTIVATE;
 use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
 use windows::Win32::UI::WindowsAndMessaging::WM_NCCREATE;
 use windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY;
+use windows::Win32::UI::WindowsAndMessaging::WM_NCLBUTTONDOWN;
+use windows::Win32::UI::WindowsAndMessaging::WM_NCRBUTTONDOWN;
 use windows::Win32::UI::WindowsAndMessaging::WM_QUIT;
+use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN;
+use windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN;
+use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
 use windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW;
 use windows::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED;
+use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
 use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW;
 use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
 use windows::Win32::UI::WindowsAndMessaging::WS_POPUP;
@@ -101,11 +130,21 @@ use crate::win32::TrayCommand;
 use crate::win32::dpi::window_dpi_scale;
 
 const ITEM_COUNT: usize = 6;
-const SHADOW_PAD: f32 = 14.0;
-const CARD_W: f32 = 236.0;
-const CARD_PAD_Y: f32 = 6.0;
-const ROW_H: f32 = 36.0;
-const SEP_H: f32 = 9.0;
+const SHADOW_PAD: f32 = 11.0;
+const CARD_W: f32 = 186.0;
+const CARD_PAD_Y: f32 = 4.0;
+const ROW_H: f32 = 28.0;
+const SEP_H: f32 = 7.0;
+
+const GUARD_TIMER_ID: usize = 1;
+const WM_MENU_DISMISS: u32 = WM_APP + 30;
+const WM_MENU_KEY: u32 = WM_APP + 31;
+
+static HOOK_MENU_HWND: AtomicIsize = AtomicIsize::new(0);
+static HOOK_CARD_LEFT: AtomicI32 = AtomicI32::new(0);
+static HOOK_CARD_TOP: AtomicI32 = AtomicI32::new(0);
+static HOOK_CARD_RIGHT: AtomicI32 = AtomicI32::new(0);
+static HOOK_CARD_BOTTOM: AtomicI32 = AtomicI32::new(0);
 
 #[derive(Clone, Copy, Debug)]
 enum MenuIcon {
@@ -138,15 +177,122 @@ struct TrayMenuState {
     win_w: i32,
     win_h: i32,
     hovered: Option<usize>,
+    pressed: Option<usize>,
     tracking_mouse: bool,
+    initial_fg: HWND,
+    initial_fg_visible: bool,
     chosen: Option<TrayCommand>,
     closed: bool,
 }
 
-/// Displays a Mac-style micro-skeuomorphic tray popup menu at the cursor position.
+struct MenuHookGuard {
+    mouse_hook: Option<HHOOK>,
+    key_hook: Option<HHOOK>,
+}
+
+impl MenuHookGuard {
+    fn install(menu_hwnd: HWND, card_rc: RECT) -> Self {
+        HOOK_CARD_LEFT.store(card_rc.left, Ordering::Relaxed);
+        HOOK_CARD_TOP.store(card_rc.top, Ordering::Relaxed);
+        HOOK_CARD_RIGHT.store(card_rc.right, Ordering::Relaxed);
+        HOOK_CARD_BOTTOM.store(card_rc.bottom, Ordering::Relaxed);
+        HOOK_MENU_HWND.store(menu_hwnd.0 as isize, Ordering::Release);
+
+        // SAFETY: Installs temporary global LL hooks strictly for the lifetime of this popup menu.
+        unsafe {
+            let mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_ll_proc), None, 0).ok();
+            let key_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_ll_proc), None, 0).ok();
+            Self {
+                mouse_hook,
+                key_hook,
+            }
+        }
+    }
+}
+
+impl Drop for MenuHookGuard {
+    fn drop(&mut self) {
+        HOOK_MENU_HWND.store(0, Ordering::Release);
+        // SAFETY: Unhooks the LL hooks installed in `MenuHookGuard::install`.
+        unsafe {
+            if let Some(h) = self.mouse_hook.take() {
+                let _ = UnhookWindowsHookEx(h);
+            }
+            if let Some(h) = self.key_hook.take() {
+                let _ = UnhookWindowsHookEx(h);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: Standard `WH_MOUSE_LL` hook procedure; forwards all events via `CallNextHookEx`.
+    unsafe {
+        if code >= 0 {
+            let msg = wparam.0 as u32;
+            if matches!(
+                msg,
+                WM_LBUTTONDOWN
+                    | WM_RBUTTONDOWN
+                    | WM_MBUTTONDOWN
+                    | WM_NCLBUTTONDOWN
+                    | WM_NCRBUTTONDOWN
+            ) {
+                let raw_hwnd = HOOK_MENU_HWND.load(Ordering::Acquire);
+                if raw_hwnd != 0 && lparam.0 != 0 {
+                    let pt = (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt;
+                    let inside = pt.x >= HOOK_CARD_LEFT.load(Ordering::Relaxed)
+                        && pt.x <= HOOK_CARD_RIGHT.load(Ordering::Relaxed)
+                        && pt.y >= HOOK_CARD_TOP.load(Ordering::Relaxed)
+                        && pt.y <= HOOK_CARD_BOTTOM.load(Ordering::Relaxed);
+                    if !inside {
+                        let _ = PostMessageW(
+                            Some(HWND(raw_hwnd as *mut core::ffi::c_void)),
+                            WM_MENU_DISMISS,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
+unsafe extern "system" fn keyboard_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: Standard `WH_KEYBOARD_LL` hook procedure; intercepts navigation keys only while menu is open.
+    unsafe {
+        if code >= 0 {
+            let msg = wparam.0 as u32;
+            if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                let raw_hwnd = HOOK_MENU_HWND.load(Ordering::Acquire);
+                if raw_hwnd != 0 && lparam.0 != 0 {
+                    let vk = (*(lparam.0 as *const KBDLLHOOKSTRUCT)).vkCode;
+                    if vk == u32::from(VK_ESCAPE.0)
+                        || vk == u32::from(VK_UP.0)
+                        || vk == u32::from(VK_DOWN.0)
+                        || vk == u32::from(VK_RETURN.0)
+                    {
+                        let _ = PostMessageW(
+                            Some(HWND(raw_hwnd as *mut core::ffi::c_void)),
+                            WM_MENU_KEY,
+                            WPARAM(vk as usize),
+                            LPARAM(0),
+                        );
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+}
+
+/// Displays a compact Mac-style micro-skeuomorphic tray popup menu without stealing focus.
 #[must_use]
 pub fn show_tray_menu(
-    owner_hwnd: HWND,
+    _owner_hwnd: HWND,
     theme: ThemeMode,
     hotkey_label: &str,
     auto_start: bool,
@@ -156,18 +302,22 @@ pub fn show_tray_menu(
     }
 
     let mut cursor = POINT::default();
-    // SAFETY: Reads cursor screen coordinates for popup placement.
-    unsafe {
+    // SAFETY: Captures cursor position and current foreground window before creating the popup.
+    let initial_fg = unsafe {
         let _ = GetCursorPos(&mut cursor);
-    }
+        GetForegroundWindow()
+    };
+    // SAFETY: Checks whether the initial foreground window (e.g. Win11 tray overflow) is visible.
+    let initial_fg_visible =
+        unsafe { !initial_fg.is_invalid() && IsWindowVisible(initial_fg).as_bool() };
 
-    // SAFETY: Creates a 1x1 layered popup near cursor first so Per-Monitor DPI V2 gives exact monitor scale.
+    // SAFETY: Creates a non-activating layered popup (`WS_EX_NOACTIVATE`) with no `HWND_MESSAGE` parent.
     unsafe {
         let Ok(hinstance) = GetModuleHandleW(None) else {
             return None;
         };
         let Ok(hwnd) = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             w!("SnniipTrayMenuClass"),
             w!("Snniip Tray Menu"),
             WS_POPUP,
@@ -175,7 +325,7 @@ pub fn show_tray_menu(
             cursor.y,
             1,
             1,
-            Some(owner_hwnd),
+            None,
             None,
             Some(hinstance.into()),
             None,
@@ -184,7 +334,14 @@ pub fn show_tray_menu(
         };
 
         let scale = window_dpi_scale(hwnd).max(1.0);
-        let mut state = build_menu_state(theme, hotkey_label, auto_start, scale);
+        let mut state = build_menu_state(
+            theme,
+            hotkey_label,
+            auto_start,
+            scale,
+            initial_fg,
+            initial_fg_visible,
+        );
 
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -220,6 +377,13 @@ pub fn show_tray_menu(
         state.win_x = card_x - pad;
         state.win_y = card_y - pad;
 
+        let card_screen_rc = RECT {
+            left: card_x,
+            top: card_y,
+            right: card_x + card_w,
+            bottom: card_y + card_h,
+        };
+
         let state_box = Box::new(state);
         let state_ptr = Box::into_raw(state_box);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
@@ -234,8 +398,10 @@ pub fn show_tray_menu(
             SWP_NOZORDER | SWP_NOACTIVATE,
         );
         let _ = present_menu(hwnd, &*state_ptr);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
+        let _ = SetTimer(Some(hwnd), GUARD_TIMER_ID, 60, None);
+        let _hooks = MenuHookGuard::install(hwnd, card_screen_rc);
 
         let mut msg = MSG::default();
         loop {
@@ -253,6 +419,8 @@ pub fn show_tray_menu(
             DispatchMessageW(&msg);
         }
 
+        drop(_hooks);
+        let _ = KillTimer(Some(hwnd), GUARD_TIMER_ID);
         let chosen = (*state_ptr).chosen;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         let _ = DestroyWindow(hwnd);
@@ -269,7 +437,14 @@ pub fn render_tray_menu_preview(
     hovered: Option<usize>,
     scale: f32,
 ) -> Result<(Vec<u8>, u32, u32), String> {
-    let mut state = build_menu_state(theme, hotkey_label, auto_start, scale.max(1.0));
+    let mut state = build_menu_state(
+        theme,
+        hotkey_label,
+        auto_start,
+        scale.max(1.0),
+        HWND::default(),
+        false,
+    );
     state.hovered = hovered;
     let mut bgra = render_menu_bitmap(&state)?;
     for px in bgra.as_chunks_mut::<4>().0.iter_mut() {
@@ -288,6 +463,8 @@ fn build_menu_state(
     hotkey_label: &str,
     auto_start: bool,
     scale: f32,
+    initial_fg: HWND,
+    initial_fg_visible: bool,
 ) -> TrayMenuState {
     let pad = (SHADOW_PAD * scale).round() as i32;
     let pad_y = (CARD_PAD_Y * scale).round() as i32;
@@ -399,7 +576,10 @@ fn build_menu_state(
         win_w,
         win_h,
         hovered: None,
+        pressed: None,
         tracking_mouse: false,
+        initial_fg,
+        initial_fg_visible,
         chosen: None,
         closed: false,
     }
@@ -509,7 +689,7 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
     let card_cy = (card_t + card_b) * 0.5;
     let card_hw = (card_r - card_l) * 0.5;
     let card_hh = (card_b - card_t) * 0.5;
-    let radius = 12.0 * s;
+    let radius = 9.5 * s;
 
     let (
         card_rgb,
@@ -561,15 +741,15 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
 
             let sh_dist = rounded_box_sdf(
                 px - card_cx,
-                py - (card_cy + 3.0 * s),
+                py - (card_cy + 2.5 * s),
                 card_hw,
                 card_hh,
-                radius + 1.0 * s,
+                radius + 0.8 * s,
             );
             let sh_a = if sh_dist <= 0.0 {
                 shadow_max_a
             } else {
-                shadow_max_a * (-sh_dist / (4.5 * s)).exp()
+                shadow_max_a * (-sh_dist / (3.8 * s)).exp()
             };
 
             let mut out_r = 0.0_f32;
@@ -582,18 +762,16 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
                 let mut cg = card_rgb.1;
                 let mut cb = card_rgb.2;
 
-                // Subtle 1px outer border inside card edge.
                 if dist > -1.05 {
                     cr = lerp(cr, border_rgb.0, border_a);
                     cg = lerp(cg, border_rgb.1, border_a);
                     cb = lerp(cb, border_rgb.2, border_a);
-                } else if py - card_t <= 2.0 && dist > -2.4 {
+                } else if py - card_t <= 2.0 && dist > -2.2 {
                     cr = lerp(cr, hi_rgb.0, hi_a);
                     cg = lerp(cg, hi_rgb.1, hi_a);
                     cb = lerp(cb, hi_rgb.2, hi_a);
                 }
 
-                // Premultiplied blend of card over shadow.
                 out_r = cr * card_cov + out_r * (1.0 - card_cov);
                 out_g = cg * card_cov + out_g * (1.0 - card_cov);
                 out_b = cb * card_cov + out_b * (1.0 - card_cov);
@@ -609,8 +787,8 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
     }
 
     // 2. Separators.
-    let div_x0 = (card_l + 12.0 * s).round() as usize;
-    let div_x1 = (card_r - 12.0 * s).round() as usize;
+    let div_x0 = (card_l + 10.0 * s).round() as usize;
+    let div_x1 = (card_r - 10.0 * s).round() as usize;
     for &sy in &state.separators_y {
         if sy >= 0 && (sy as usize) < h {
             for x in div_x0..div_x1.min(w) {
@@ -632,15 +810,15 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
     if let Some(hov_idx) = state.hovered
         && let Some(item) = state.items.get(hov_idx)
     {
-        let hl_l = card_l + 6.0 * s;
-        let hl_r = card_r - 6.0 * s;
+        let hl_l = card_l + 4.5 * s;
+        let hl_r = card_r - 4.5 * s;
         let hl_t = item.top_px as f32 + 1.0 * s;
         let hl_b = item.bot_px as f32 - 1.0 * s;
         let hl_cx = (hl_l + hl_r) * 0.5;
         let hl_cy = (hl_t + hl_b) * 0.5;
         let hl_hw = (hl_r - hl_l) * 0.5;
         let hl_hh = (hl_b - hl_t) * 0.5;
-        let hl_rad = 7.5 * s;
+        let hl_rad = 6.0 * s;
 
         let (top_c, bot_c) = if item.destructive {
             (
@@ -664,7 +842,7 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
             let mut pr = lerp(top_c.0, bot_c.0, grad_t);
             let mut pg = lerp(top_c.1, bot_c.1, grad_t);
             let mut pb = lerp(top_c.2, bot_c.2, grad_t);
-            if py - hl_t <= 1.2 {
+            if py - hl_t <= 1.1 {
                 pr = (pr + 26.0).min(255.0);
                 pg = (pg + 26.0).min(255.0);
                 pb = (pb + 26.0).min(255.0);
@@ -694,7 +872,7 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
                 f32::from(text_rgb.2),
             )
         };
-        let icx = card_l + 24.0 * s;
+        let icx = card_l + 19.0 * s;
         let icy = (item.top_px as f32 + item.bot_px as f32) * 0.5;
         draw_menu_icon(&mut pixels, w, h, icx, icy, s, item.icon, icon_rgb);
 
@@ -708,34 +886,34 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
                     f32::from(accent_rgb.2),
                 )
             };
-            let cx = card_r - 20.0 * s;
+            let cx = card_r - 15.0 * s;
             let cy = icy;
             draw_sdf_line(
                 &mut pixels,
                 w,
                 h,
-                cx - 4.0 * s,
+                cx - 3.4 * s,
                 cy + 0.2 * s,
-                cx - 1.2 * s,
-                cy + 3.2 * s,
-                1.5 * s,
+                cx - 1.0 * s,
+                cy + 2.6 * s,
+                1.35 * s,
                 chk_rgb,
             );
             draw_sdf_line(
                 &mut pixels,
                 w,
                 h,
-                cx - 1.2 * s,
-                cy + 3.2 * s,
-                cx + 4.4 * s,
-                cy - 3.0 * s,
-                1.5 * s,
+                cx - 1.0 * s,
+                cy + 2.6 * s,
+                cx + 3.8 * s,
+                cy - 2.6 * s,
+                1.35 * s,
                 chk_rgb,
             );
         }
     }
 
-    // 5. GDI DrawTextW for crisp Chinese & shortcut text, then restore interior alpha = 255.
+    // 5. GDI DrawTextW with ClearType for sharp Chinese & shortcut text, then restore interior alpha = 255.
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -749,7 +927,7 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
         bmiColors: [Default::default(); 1],
     };
 
-    // SAFETY: Draws anti-aliased GDI text onto the opaque card interior and restores interior alpha to 255.
+    // SAFETY: Draws ClearType GDI text onto the opaque card interior and restores interior alpha to 255.
     unsafe {
         let screen_dc = GetDC(None);
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
@@ -767,7 +945,7 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
         let _ = SetBkMode(mem_dc, TRANSPARENT);
 
         let font_main = CreateFontW(
-            -((15.5 * s).round() as i32),
+            -((13.5 * s).round() as i32),
             0,
             0,
             0,
@@ -783,7 +961,7 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
             w!("Microsoft YaHei UI"),
         );
         let font_sub = CreateFontW(
-            -((13.0 * s).round() as i32),
+            -((11.5 * s).round() as i32),
             0,
             0,
             0,
@@ -817,9 +995,9 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
             let _ = SetTextColor(mem_dc, fg_color);
             let mut label_w: Vec<u16> = item.label.encode_utf16().collect();
             let mut label_rc = RECT {
-                left: (card_l + 40.0 * s).round() as i32,
+                left: (card_l + 32.0 * s).round() as i32,
                 top: item.top_px,
-                right: (card_r - 14.0 * s).round() as i32,
+                right: (card_r - 11.0 * s).round() as i32,
                 bottom: item.bot_px,
             };
             let _ = DrawTextW(
@@ -843,9 +1021,9 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
                 let _ = SetTextColor(mem_dc, sc_color);
                 let mut sc_w: Vec<u16> = item.shortcut.encode_utf16().collect();
                 let mut sc_rc = RECT {
-                    left: (card_l + 40.0 * s).round() as i32,
+                    left: (card_l + 32.0 * s).round() as i32,
                     top: item.top_px,
-                    right: (card_r - 16.0 * s).round() as i32,
+                    right: (card_r - 12.0 * s).round() as i32,
                     bottom: item.bot_px,
                 };
                 let _ = DrawTextW(
@@ -871,8 +1049,8 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
     }
 
     // Restore alpha = 255 strictly inside the opaque text area so GDI-drawn glyphs stay solid.
-    let safe_l = (card_l + 36.0 * s).ceil() as usize;
-    let safe_r = ((card_r - 12.0 * s).floor() as usize).min(w);
+    let safe_l = (card_l + 29.0 * s).ceil() as usize;
+    let safe_r = ((card_r - 9.0 * s).floor() as usize).min(w);
     for item in &state.items {
         let safe_t = (item.top_px as usize).max((card_t + 3.0 * s).ceil() as usize);
         let safe_b = (item.bot_px as usize).min((card_b - 3.0 * s).floor() as usize);
@@ -897,11 +1075,11 @@ fn draw_menu_icon(
     icon: MenuIcon,
     rgb: (f32, f32, f32),
 ) {
-    let sw = 1.45 * s;
+    let sw = 1.25 * s;
     match icon {
         MenuIcon::Capture => {
-            let half = 5.4 * s;
-            let arm = 2.6 * s;
+            let half = 4.4 * s;
+            let arm = 2.1 * s;
             let l = cx - half;
             let r = cx + half;
             let t = cy - half;
@@ -918,23 +1096,23 @@ fn draw_menu_icon(
             ] {
                 draw_sdf_line(pixels, w, h, x0, y0, x1, y1, sw, rgb);
             }
-            draw_sdf_circle_fill(pixels, w, h, cx, cy, 1.45 * s, rgb);
+            draw_sdf_circle_fill(pixels, w, h, cx, cy, 1.2 * s, rgb);
         }
         MenuIcon::Delay => {
-            draw_sdf_ring(pixels, w, h, cx, cy, 5.4 * s, sw, rgb);
-            draw_sdf_line(pixels, w, h, cx, cy - 3.0 * s, cx, cy, sw, rgb);
-            draw_sdf_line(pixels, w, h, cx, cy, cx + 2.5 * s, cy + 1.4 * s, sw, rgb);
+            draw_sdf_ring(pixels, w, h, cx, cy, 4.4 * s, sw, rgb);
+            draw_sdf_line(pixels, w, h, cx, cy - 2.4 * s, cx, cy, sw, rgb);
+            draw_sdf_line(pixels, w, h, cx, cy, cx + 2.0 * s, cy + 1.1 * s, sw, rgb);
         }
         MenuIcon::Folder => {
-            let l = cx - 5.8 * s;
-            let r = cx + 5.8 * s;
-            let t = cy - 4.4 * s;
-            let b = cy + 4.6 * s;
+            let l = cx - 4.7 * s;
+            let r = cx + 4.7 * s;
+            let t = cy - 3.6 * s;
+            let b = cy + 3.8 * s;
             for (x0, y0, x1, y1) in [
-                (l, t, cx - 1.2 * s, t),
-                (cx - 1.2 * s, t, cx + 0.4 * s, t + 1.8 * s),
-                (cx + 0.4 * s, t + 1.8 * s, r, t + 1.8 * s),
-                (r, t + 1.8 * s, r, b),
+                (l, t, cx - 1.0 * s, t),
+                (cx - 1.0 * s, t, cx + 0.4 * s, t + 1.5 * s),
+                (cx + 0.4 * s, t + 1.5 * s, r, t + 1.5 * s),
+                (r, t + 1.5 * s, r, b),
                 (r, b, l, b),
                 (l, b, l, t),
             ] {
@@ -942,8 +1120,8 @@ fn draw_menu_icon(
             }
         }
         MenuIcon::Settings => {
-            draw_sdf_ring(pixels, w, h, cx, cy, 2.2 * s, sw, rgb);
-            draw_sdf_ring(pixels, w, h, cx, cy, 4.9 * s, sw * 0.9, rgb);
+            draw_sdf_ring(pixels, w, h, cx, cy, 1.8 * s, sw, rgb);
+            draw_sdf_ring(pixels, w, h, cx, cy, 4.0 * s, sw * 0.9, rgb);
             for i in 0..4 {
                 let ang = (i as f32) * std::f32::consts::FRAC_PI_2;
                 let (sa, ca) = ang.sin_cos();
@@ -951,10 +1129,10 @@ fn draw_menu_icon(
                     pixels,
                     w,
                     h,
-                    cx + ca * 4.8 * s,
-                    cy + sa * 4.8 * s,
-                    cx + ca * 6.3 * s,
-                    cy + sa * 6.3 * s,
+                    cx + ca * 3.9 * s,
+                    cy + sa * 3.9 * s,
+                    cx + ca * 5.2 * s,
+                    cy + sa * 5.2 * s,
                     sw,
                     rgb,
                 );
@@ -965,10 +1143,10 @@ fn draw_menu_icon(
                 pixels,
                 w,
                 h,
-                cx + 1.2 * s,
-                cy - 5.5 * s,
-                cx - 3.6 * s,
-                cy + 0.4 * s,
+                cx + 1.0 * s,
+                cy - 4.5 * s,
+                cx - 3.0 * s,
+                cy + 0.3 * s,
                 sw,
                 rgb,
             );
@@ -976,10 +1154,10 @@ fn draw_menu_icon(
                 pixels,
                 w,
                 h,
-                cx - 3.6 * s,
-                cy + 0.4 * s,
-                cx + 3.6 * s,
-                cy + 0.4 * s,
+                cx - 3.0 * s,
+                cy + 0.3 * s,
+                cx + 3.0 * s,
+                cy + 0.3 * s,
                 sw,
                 rgb,
             );
@@ -987,17 +1165,17 @@ fn draw_menu_icon(
                 pixels,
                 w,
                 h,
-                cx + 3.6 * s,
-                cy + 0.4 * s,
-                cx - 1.2 * s,
-                cy + 5.5 * s,
+                cx + 3.0 * s,
+                cy + 0.3 * s,
+                cx - 1.0 * s,
+                cy + 4.5 * s,
                 sw,
                 rgb,
             );
         }
         MenuIcon::Exit => {
-            draw_sdf_ring_open_top(pixels, w, h, cx, cy + 0.6 * s, 5.0 * s, sw, rgb);
-            draw_sdf_line(pixels, w, h, cx, cy - 5.5 * s, cx, cy + 0.4 * s, sw, rgb);
+            draw_sdf_ring_open_top(pixels, w, h, cx, cy + 0.5 * s, 4.1 * s, sw, rgb);
+            draw_sdf_line(pixels, w, h, cx, cy - 4.5 * s, cx, cy + 0.3 * s, sw, rgb);
         }
     }
 }
@@ -1193,6 +1371,10 @@ unsafe extern "system" fn tray_menu_wnd_proc(
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
 
+        if msg == WM_MOUSEACTIVATE {
+            return LRESULT(MA_NOACTIVATE as isize);
+        }
+
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayMenuState;
         if ptr.is_null() {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1200,6 +1382,51 @@ unsafe extern "system" fn tray_menu_wnd_proc(
         let state = &mut *ptr;
 
         match msg {
+            WM_TIMER => {
+                if wparam.0 == GUARD_TIMER_ID {
+                    if state.initial_fg_visible
+                        && (!IsWindow(Some(state.initial_fg)).as_bool()
+                            || !IsWindowVisible(state.initial_fg).as_bool())
+                    {
+                        state.closed = true;
+                        return LRESULT(0);
+                    }
+                    let cur_fg = GetForegroundWindow();
+                    if !cur_fg.is_invalid() && cur_fg != state.initial_fg {
+                        state.closed = true;
+                        return LRESULT(0);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_MENU_DISMISS | WM_CANCELMODE => {
+                state.closed = true;
+                LRESULT(0)
+            }
+            WM_MENU_KEY => {
+                let vk = wparam.0 as u16;
+                if vk == VK_ESCAPE.0 {
+                    state.closed = true;
+                } else if vk == VK_UP.0 {
+                    state.hovered = Some(match state.hovered {
+                        Some(0) | None => ITEM_COUNT - 1,
+                        Some(i) => i - 1,
+                    });
+                    let _ = present_menu(hwnd, state);
+                } else if vk == VK_DOWN.0 {
+                    state.hovered = Some(match state.hovered {
+                        None => 0,
+                        Some(i) => (i + 1) % ITEM_COUNT,
+                    });
+                    let _ = present_menu(hwnd, state);
+                } else if vk == VK_RETURN.0
+                    && let Some(idx) = state.hovered
+                {
+                    state.chosen = Some(state.items[idx].cmd);
+                    state.closed = true;
+                }
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 if !state.tracking_mouse {
                     let mut tme = TRACKMOUSEEVENT {
@@ -1232,50 +1459,26 @@ unsafe extern "system" fn tray_menu_wnd_proc(
                 }
                 LRESULT(0)
             }
+            WM_LBUTTONDOWN => {
+                let px = (lparam.0 & 0xFFFF) as i16 as f32;
+                let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                state.pressed = hit_test_item(state, px, py);
+                LRESULT(0)
+            }
             WM_LBUTTONUP => {
                 let px = (lparam.0 & 0xFFFF) as i16 as f32;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                if let Some(idx) = hit_test_item(state, px, py) {
-                    state.chosen = Some(state.items[idx].cmd);
-                }
-                state.closed = true;
-                LRESULT(0)
-            }
-            WM_KEYDOWN => {
-                let vk = wparam.0 as u16;
-                if vk == VK_ESCAPE.0 {
-                    state.closed = true;
-                } else if vk == VK_UP.0 {
-                    state.hovered = Some(match state.hovered {
-                        Some(0) | None => ITEM_COUNT - 1,
-                        Some(i) => i - 1,
-                    });
-                    let _ = present_menu(hwnd, state);
-                } else if vk == VK_DOWN.0 {
-                    state.hovered = Some(match state.hovered {
-                        None => 0,
-                        Some(i) => (i + 1) % ITEM_COUNT,
-                    });
-                    let _ = present_menu(hwnd, state);
-                } else if vk == VK_RETURN.0
-                    && let Some(idx) = state.hovered
+                let was_pressed = state.pressed.take();
+                if let Some(idx) = hit_test_item(state, px, py)
+                    && (was_pressed.is_none() || was_pressed == Some(idx))
                 {
                     state.chosen = Some(state.items[idx].cmd);
-                    state.closed = true;
                 }
-                LRESULT(0)
-            }
-            WM_ACTIVATE => {
-                if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
-                    state.closed = true;
-                }
-                LRESULT(0)
-            }
-            WM_KILLFOCUS => {
                 state.closed = true;
                 LRESULT(0)
             }
             WM_NCDESTROY => {
+                let _ = KillTimer(Some(hwnd), GUARD_TIMER_ID);
                 state.closed = true;
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }

@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 use windows::Win32::UI::WindowsAndMessaging::DispatchMessageW;
 use windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA;
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
@@ -38,11 +39,13 @@ use windows::Win32::UI::WindowsAndMessaging::MSG;
 use windows::Win32::UI::WindowsAndMessaging::PM_REMOVE;
 use windows::Win32::UI::WindowsAndMessaging::PeekMessageW;
 use windows::Win32::UI::WindowsAndMessaging::RegisterClassExW;
+use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
 use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
+use windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync;
 use windows::Win32::UI::WindowsAndMessaging::TranslateMessage;
 use windows::Win32::UI::WindowsAndMessaging::WM_CHAR;
 use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
@@ -430,6 +433,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     verify_interactive_pin(&exp_bgra, exp_w, exp_h, out_dir)?;
     verify_interactive_settings(out_dir, bounds)?;
     verify_interactive_toasts(&exp_bgra, exp_w, exp_h)?;
+    verify_tray_menu_no_activate_and_auto_dismiss()?;
 
     let tray_t0 = std::time::Instant::now();
     for i in 0..20_usize {
@@ -513,7 +517,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         capture::CaptureEngine::Gdi => "GDI",
     };
     let report = format!(
-        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"renderer_init_ms\": {:.2},\n  \"frame_bench_avg_ms\": {:.3},\n  \"frame_bench_max_ms\": {:.3},\n  \"tray_menu_render_avg_ms\": {:.3},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"interactive_overlay\": true,\n  \"interactive_pin\": true,\n  \"interactive_settings\": true,\n  \"interactive_toasts\": true,\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
+        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"renderer_init_ms\": {:.2},\n  \"frame_bench_avg_ms\": {:.3},\n  \"frame_bench_max_ms\": {:.3},\n  \"tray_menu_render_avg_ms\": {:.3},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"interactive_overlay\": true,\n  \"interactive_pin\": true,\n  \"interactive_settings\": true,\n  \"interactive_toasts\": true,\n  \"interactive_tray_menu\": true,\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
         frame.capture_ms,
         renderer_init_ms,
         frame_bench_avg_ms,
@@ -903,6 +907,83 @@ fn verify_interactive_toasts(bgra: &[u8], w: u32, h: u32) -> Result<(), String> 
         None,
     );
     pump_messages();
+    Ok(())
+}
+
+fn verify_tray_menu_no_activate_and_auto_dismiss() -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    // SAFETY: Creates a temporary foreground window simulating Win11 tray overflow flyout.
+    let sim_overflow = unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(default_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("SnniipE2ESimOverflowClass"),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            w!("SnniipE2ESimOverflowClass"),
+            w!("SimTrayOverflow"),
+            WS_OVERLAPPEDWINDOW,
+            100,
+            100,
+            240,
+            160,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW(SimOverflow) failed: {e}"))?;
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+        hwnd
+    };
+    pump_messages();
+
+    let fg_kept = Arc::new(AtomicBool::new(false));
+    let fg_kept_bg = Arc::clone(&fg_kept);
+    let sim_raw = sim_overflow.0 as isize;
+
+    let bg = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        // SAFETY: Queries current foreground window and hides `sim_overflow` asynchronously.
+        unsafe {
+            let sim_hwnd = HWND(sim_raw as *mut core::ffi::c_void);
+            let fg = GetForegroundWindow();
+            fg_kept_bg.store(fg == sim_hwnd, Ordering::Release);
+            let _ = ShowWindowAsync(sim_hwnd, SW_HIDE);
+        }
+    });
+
+    let t0 = std::time::Instant::now();
+    let chosen =
+        ui::tray_menu::show_tray_menu(sim_overflow, config::ThemeMode::Light, "Alt+A", false);
+    let elapsed_ms = t0.elapsed().as_millis();
+    let _ = bg.join();
+
+    // SAFETY: Destroys temporary simulated overflow window.
+    unsafe {
+        let _ = DestroyWindow(sim_overflow);
+    }
+
+    if !fg_kept.load(Ordering::Acquire) {
+        return Err("tray menu stole foreground focus from simulated tray overflow".to_owned());
+    }
+    if chosen.is_some() {
+        return Err("expected None when tray menu auto-dismisses on overflow fold".to_owned());
+    }
+    if elapsed_ms > 1500 {
+        return Err(format!(
+            "tray menu took too long ({elapsed_ms}ms) to auto-dismiss after overflow fold"
+        ));
+    }
     Ok(())
 }
 

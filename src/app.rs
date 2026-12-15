@@ -88,6 +88,7 @@ struct AppState {
     capture_child: Option<Child>,
     settings_child: Option<Child>,
     pin_hwnds: Vec<HWND>,
+    tray_menu_open: bool,
 }
 
 /// Starts the persistent background tray application (zero D3D11/D2D/DWrite loaded in host).
@@ -144,6 +145,7 @@ pub fn run_app() -> Result<(), String> {
             capture_child: None,
             settings_child: None,
             pin_hwnds: Vec::new(),
+            tray_menu_open: false,
         });
         let state_ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
@@ -363,6 +365,10 @@ unsafe extern "system" fn app_wnd_proc(
                 if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
                     state.start_capture(hwnd);
                 } else if event == WM_RBUTTONUP {
+                    if state.tray_menu_open {
+                        return LRESULT(0);
+                    }
+                    state.tray_menu_open = true;
                     let label = state.config.hotkey.to_string();
                     let cmd = crate::ui::tray_menu::show_tray_menu(
                         hwnd,
@@ -370,6 +376,7 @@ unsafe extern "system" fn app_wnd_proc(
                         &label,
                         state.config.auto_start,
                     );
+                    state.tray_menu_open = false;
                     AppState::schedule_idle_trim(hwnd, 600);
                     if let Some(cmd) = cmd {
                         match cmd {
