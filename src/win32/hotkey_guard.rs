@@ -38,7 +38,8 @@ impl HotkeyGuard {
         self.unregister();
 
         // SAFETY: `self.hwnd` is a valid message window owned by the current thread.
-        let res = unsafe { RegisterHotKey(Some(self.hwnd), self.id, spec.win32_modifiers(), spec.vk) };
+        let res =
+            unsafe { RegisterHotKey(Some(self.hwnd), self.id, spec.win32_modifiers(), spec.vk) };
         match res {
             Ok(()) => {
                 self.spec = Some(spec);

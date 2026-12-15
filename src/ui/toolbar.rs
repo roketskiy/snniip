@@ -91,6 +91,7 @@ const ORDERED_BUTTONS: [(ToolbarButtonId, bool); 13] = [
 impl ToolbarLayout {
     /// Computes responsive floating toolbar bounds anchored cleanly around `sel` within `(screen_w, screen_h)`.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn compute(
         sel_x: f32,
         sel_y: f32,
@@ -134,7 +135,8 @@ impl ToolbarLayout {
         } else if above_y >= margin {
             above_y
         } else {
-            (sel_y + sel_h - total_needed_below - 12.0 * s).clamp(margin, screen_h - total_needed_below - margin)
+            (sel_y + sel_h - total_needed_below - 12.0 * s)
+                .clamp(margin, screen_h - total_needed_below - margin)
         };
 
         let mut buttons = Vec::with_capacity(ORDERED_BUTTONS.len());
@@ -182,7 +184,12 @@ impl ToolbarLayout {
             let mut swatches = [(0, 0.0, 0.0, 0.0); 6];
             for (i, slot) in swatches.iter_mut().enumerate() {
                 let _ = ANNOTATION_PALETTE[i];
-                *slot = (i, swatch_start_x + (i as f32) * swatch_step, swatch_cy, swatch_r);
+                *slot = (
+                    i,
+                    swatch_start_x + (i as f32) * swatch_step,
+                    swatch_cy,
+                    swatch_r,
+                );
             }
 
             Some(PropertyBarLayout {

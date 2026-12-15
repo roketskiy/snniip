@@ -31,12 +31,7 @@ pub struct ClipboardStatus {
 
 /// Copies a straight-alpha BGRA image to the system clipboard in both `"PNG"` (alpha-preserving)
 /// and `CF_DIB` (white-composited bottom-up 32bpp for legacy Win32 apps).
-pub fn copy_bgra_image(
-    hwnd: HWND,
-    bgra: &[u8],
-    width: u32,
-    height: u32,
-) -> Result<(), String> {
+pub fn copy_bgra_image(hwnd: HWND, bgra: &[u8], width: u32, height: u32) -> Result<(), String> {
     if width == 0 || height == 0 {
         return Err("cannot copy empty image".to_owned());
     }
@@ -64,9 +59,7 @@ pub fn copy_bgra_image(
 pub fn copy_unicode_text(hwnd: HWND, text: &str) -> Result<(), String> {
     let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: `utf16` is initialized and contiguous; viewing as bytes has exact length `len * 2`.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(utf16.as_ptr().cast::<u8>(), utf16.len() * 2)
-    };
+    let bytes = unsafe { std::slice::from_raw_parts(utf16.as_ptr().cast::<u8>(), utf16.len() * 2) };
     let _guard = ClipboardGuard::open(hwnd)?;
     // SAFETY: Clipboard is exclusively opened by `ClipboardGuard`.
     unsafe {
@@ -81,8 +74,8 @@ pub fn read_clipboard_formats(hwnd: HWND) -> Result<ClipboardStatus, String> {
     let _guard = ClipboardGuard::open(hwnd)?;
     // SAFETY: Clipboard is opened by `ClipboardGuard`; format queries do not retain pointers.
     unsafe {
-        let has_png = IsClipboardFormatAvailable(png_format).is_ok()
-            && GetClipboardData(png_format).is_ok();
+        let has_png =
+            IsClipboardFormatAvailable(png_format).is_ok() && GetClipboardData(png_format).is_ok();
         let has_dib = IsClipboardFormatAvailable(u32::from(CF_DIB.0)).is_ok()
             && GetClipboardData(u32::from(CF_DIB.0)).is_ok();
         Ok(ClipboardStatus { has_png, has_dib })
@@ -139,7 +132,12 @@ fn set_global_clipboard_bytes(format: u32, data: &[u8]) -> Result<(), String> {
 
 fn encode_bgra_as_png_bytes(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     let mut rgba = vec![0_u8; bgra.len()];
-    for (src, dst) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+    for (src, dst) in bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+    {
         dst[0] = src[2];
         dst[1] = src[1];
         dst[2] = src[0];
@@ -188,8 +186,14 @@ fn build_bottom_up_dib(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
     for y in 0..(height as usize) {
         let src_row = &bgra[y * row_bytes..(y + 1) * row_bytes];
         let dst_y = (height as usize) - 1 - y;
-        let dst_row = &mut dib[header_size + dst_y * row_bytes..header_size + (dst_y + 1) * row_bytes];
-        for (src_px, dst_px) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+        let dst_row =
+            &mut dib[header_size + dst_y * row_bytes..header_size + (dst_y + 1) * row_bytes];
+        for (src_px, dst_px) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
             let a = u16::from(src_px[3]);
             let inv_a = 255 - a;
             dst_px[0] = ((u16::from(src_px[0]) * a + 255 * inv_a) / 255) as u8;

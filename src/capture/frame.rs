@@ -28,21 +28,6 @@ pub struct RectI {
 }
 
 impl RectI {
-    /// Creates a normalized rectangle with non-negative dimensions.
-    #[must_use]
-    pub fn from_points(x0: i32, y0: i32, x1: i32, y1: i32) -> Self {
-        let left = x0.min(x1);
-        let top = y0.min(y1);
-        let right = x0.max(x1);
-        let bottom = y0.max(y1);
-        Self {
-            x: left,
-            y: top,
-            width: right - left,
-            height: bottom - top,
-        }
-    }
-
     /// Clamps this rectangle to `bounds`.
     #[must_use]
     pub fn clamp_to(self, bounds: ScreenBounds) -> Self {
@@ -188,7 +173,12 @@ pub fn save_bgra_png(path: &Path, bgra: &[u8], width: u32, height: u32) -> Resul
     }
 
     let mut rgba = vec![0_u8; bgra.len()];
-    for (src, dst) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+    for (src, dst) in bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+    {
         dst[0] = src[2];
         dst[1] = src[1];
         dst[2] = src[0];

@@ -1,0 +1,601 @@
+//! Bottom-right macOS-style lightweight screenshot preview toast (`WS_EX_LAYERED`).
+
+use std::path::PathBuf;
+use std::ptr;
+
+use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::LPARAM;
+use windows::Win32::Foundation::LRESULT;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::SIZE;
+use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT;
+use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES;
+use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+use windows::Win32::Graphics::Direct2D::D2D1_FACTORY_TYPE_SINGLE_THREADED;
+use windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_PROPERTIES;
+use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
+use windows::Win32::Graphics::Direct2D::D2D1CreateFactory;
+use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
+use windows::Win32::Graphics::Direct2D::ID2D1Factory;
+use windows::Win32::Graphics::DirectWrite::DWRITE_FACTORY_TYPE_SHARED;
+use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_STRETCH_NORMAL;
+use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_STYLE_NORMAL;
+use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL;
+use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_SEMI_BOLD;
+use windows::Win32::Graphics::DirectWrite::DWriteCreateFactory;
+use windows::Win32::Graphics::DirectWrite::IDWriteFactory;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::AC_SRC_ALPHA;
+use windows::Win32::Graphics::Gdi::AC_SRC_OVER;
+use windows::Win32::Graphics::Gdi::BI_RGB;
+use windows::Win32::Graphics::Gdi::BITMAPINFO;
+use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+use windows::Win32::Graphics::Gdi::BLENDFUNCTION;
+use windows::Win32::Graphics::Gdi::CreateCompatibleDC;
+use windows::Win32::Graphics::Gdi::CreateDIBSection;
+use windows::Win32::Graphics::Gdi::DIB_RGB_COLORS;
+use windows::Win32::Graphics::Gdi::DeleteDC;
+use windows::Win32::Graphics::Gdi::DeleteObject;
+use windows::Win32::Graphics::Gdi::GetDC;
+use windows::Win32::Graphics::Gdi::ReleaseDC;
+use windows::Win32::Graphics::Gdi::SelectObject;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW;
+use windows::Win32::UI::WindowsAndMessaging::CreateWindowExW;
+use windows::Win32::UI::WindowsAndMessaging::DefWindowProcW;
+use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+use windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA;
+use windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
+use windows::Win32::UI::WindowsAndMessaging::KillTimer;
+use windows::Win32::UI::WindowsAndMessaging::RegisterClassExW;
+use windows::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
+use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
+use windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
+use windows::Win32::UI::WindowsAndMessaging::ULW_ALPHA;
+use windows::Win32::UI::WindowsAndMessaging::UpdateLayeredWindow;
+use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
+use windows::Win32::UI::WindowsAndMessaging::WM_NCCREATE;
+use windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY;
+use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
+use windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW;
+use windows::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED;
+use windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE;
+use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW;
+use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
+use windows::Win32::UI::WindowsAndMessaging::WS_POPUP;
+use windows::core::HSTRING;
+use windows::core::PCWSTR;
+use windows::core::w;
+
+use super::spring::QpcClock;
+use super::spring::SpringValue;
+use super::theme::MacTheme;
+use crate::config::ThemeMode;
+
+const TOAST_TIMER_ID: usize = 1;
+
+struct ToastState {
+    target_x: i32,
+    target_y: i32,
+    width: i32,
+    height: i32,
+    slide_y: SpringValue,
+    opacity: SpringValue,
+    clock: QpcClock,
+    elapsed_ms: f32,
+    saved_path: Option<PathBuf>,
+    surface_bgra: Vec<u8>,
+}
+
+/// Shows a transient Mac-style thumbnail preview card at the bottom-right corner of the work area.
+pub fn show_capture_toast(
+    theme_mode: ThemeMode,
+    thumb_bgra: &[u8],
+    thumb_w: u32,
+    thumb_h: u32,
+    title: &str,
+    subtitle: &str,
+    saved_path: Option<PathBuf>,
+) {
+    if register_toast_class().is_err() {
+        return;
+    }
+
+    let card_w = 276_i32;
+    let card_h = 92_i32;
+    let mut work = windows::Win32::Foundation::RECT::default();
+    // SAFETY: Queries the primary monitor work area rectangle.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&raw mut work).cast()),
+            Default::default(),
+        );
+    }
+    let target_x = (work.right - card_w - 18).max(16);
+    let target_y = (work.bottom - card_h - 18).max(16);
+
+    let surface_bgra = match render_toast_card(
+        theme_mode,
+        card_w as u32,
+        card_h as u32,
+        thumb_bgra,
+        thumb_w,
+        thumb_h,
+        title,
+        subtitle,
+    ) {
+        Ok(buf) => buf,
+        Err(_) => return,
+    };
+
+    let mut slide_y = SpringValue::new(26.0, 320.0, 30.0);
+    slide_y.set_target(0.0);
+    let mut opacity = SpringValue::new(0.0, 260.0, 28.0);
+    opacity.set_target(1.0);
+
+    let state = Box::new(ToastState {
+        target_x,
+        target_y,
+        width: card_w,
+        height: card_h,
+        slide_y,
+        opacity,
+        clock: QpcClock::new(),
+        elapsed_ms: 0.0,
+        saved_path,
+        surface_bgra,
+    });
+    let state_ptr = Box::into_raw(state);
+
+    // SAFETY: Creates layered toast popup window and starts animation timer.
+    unsafe {
+        let Ok(hinstance) = GetModuleHandleW(None) else {
+            drop(Box::from_raw(state_ptr));
+            return;
+        };
+        let Ok(hwnd) = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("SnniipToastClass"),
+            w!("Snniip Toast"),
+            WS_POPUP,
+            target_x,
+            target_y + 26,
+            card_w,
+            card_h,
+            None,
+            None,
+            Some(hinstance.into()),
+            Some(state_ptr.cast()),
+        ) else {
+            drop(Box::from_raw(state_ptr));
+            return;
+        };
+
+        let _ = present_toast(hwnd, &*state_ptr);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = SetTimer(Some(hwnd), TOAST_TIMER_ID, 16, None);
+    }
+}
+
+fn register_toast_class() -> Result<(), String> {
+    static REGISTERED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    REGISTERED
+        .get_or_init(|| {
+            // SAFETY: Registers `SnniipToastClass` once for the process.
+            unsafe {
+                let hinstance =
+                    GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+                let wc = WNDCLASSEXW {
+                    cbSize: size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(toast_wnd_proc),
+                    hInstance: hinstance.into(),
+                    lpszClassName: w!("SnniipToastClass"),
+                    ..Default::default()
+                };
+                if RegisterClassExW(&wc) == 0 {
+                    return Err("RegisterClassExW(SnniipToastClass) failed".to_owned());
+                }
+            }
+            Ok(())
+        })
+        .clone()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_toast_card(
+    mode: ThemeMode,
+    w_px: u32,
+    h_px: u32,
+    thumb_bgra: &[u8],
+    thumb_w: u32,
+    thumb_h: u32,
+    title: &str,
+    subtitle: &str,
+) -> Result<Vec<u8>, String> {
+    let theme = MacTheme::for_mode(mode);
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w_px as i32,
+            biHeight: -(h_px as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        bmiColors: [Default::default(); 1],
+    };
+
+    // SAFETY: Renders the toast card using Direct2D `ID2D1DCRenderTarget` into a premultiplied DIB.
+    unsafe {
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        let mut bits_ptr: *mut core::ffi::c_void = ptr::null_mut();
+        let bmp = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0)
+            .map_err(|e| {
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(None, screen_dc);
+                format!("{e}")
+            })?;
+        let old_obj = SelectObject(mem_dc, bmp.into());
+
+        let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+            .map_err(|e| format!("{e}"))?;
+        let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let rt: ID2D1DCRenderTarget = factory
+            .CreateDCRenderTarget(&rt_props)
+            .map_err(|e| format!("{e}"))?;
+        let bind_rc = windows::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: w_px as i32,
+            bottom: h_px as i32,
+        };
+        rt.BindDC(mem_dc, &bind_rc).map_err(|e| format!("{e}"))?;
+
+        let dwrite: IDWriteFactory =
+            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| format!("{e}"))?;
+        let fmt_title = dwrite
+            .CreateTextFormat(
+                w!("Microsoft YaHei UI"),
+                None,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                13.5,
+                w!("zh-CN"),
+            )
+            .map_err(|e| format!("{e}"))?;
+        let fmt_sub = dwrite
+            .CreateTextFormat(
+                w!("Microsoft YaHei UI"),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                11.5,
+                w!("zh-CN"),
+            )
+            .map_err(|e| format!("{e}"))?;
+
+        rt.BeginDraw();
+        rt.Clear(Some(&D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }));
+
+        let card_rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: 6.0,
+                top: 4.0,
+                right: w_px as f32 - 6.0,
+                bottom: h_px as f32 - 8.0,
+            },
+            radiusX: 14.0,
+            radiusY: 14.0,
+        };
+        let sh_rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: 5.0,
+                top: 6.0,
+                right: w_px as f32 - 5.0,
+                bottom: h_px as f32 - 4.0,
+            },
+            radiusX: 15.0,
+            radiusY: 15.0,
+        };
+        let sh_br = rt
+            .CreateSolidColorBrush(&theme.shadow_ambient.to_d2d(), None)
+            .map_err(|e| format!("{e}"))?;
+        rt.FillRoundedRectangle(&sh_rr, &sh_br);
+
+        let bg_color = match mode {
+            ThemeMode::Light => D2D1_COLOR_F {
+                r: 0.96,
+                g: 0.97,
+                b: 0.98,
+                a: 0.96,
+            },
+            ThemeMode::Dark => D2D1_COLOR_F {
+                r: 0.14,
+                g: 0.15,
+                b: 0.18,
+                a: 0.96,
+            },
+        };
+        let bg_br = rt
+            .CreateSolidColorBrush(&bg_color, None)
+            .map_err(|e| format!("{e}"))?;
+        let border_br = rt
+            .CreateSolidColorBrush(&theme.glass_border.to_d2d(), None)
+            .map_err(|e| format!("{e}"))?;
+        rt.FillRoundedRectangle(&card_rr, &bg_br);
+        rt.DrawRoundedRectangle(&card_rr, &border_br, 1.0, None);
+
+        // Premultiplied copy of thumbnail for D2D bitmap.
+        if thumb_w > 0
+            && thumb_h > 0
+            && thumb_bgra.len() == (thumb_w as usize) * (thumb_h as usize) * 4
+        {
+            let mut premul = vec![0_u8; thumb_bgra.len()];
+            for (s, d) in thumb_bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(premul.as_chunks_mut::<4>().0.iter_mut())
+            {
+                let a = f32::from(s[3]) / 255.0;
+                d[0] = (f32::from(s[0]) * a).round() as u8;
+                d[1] = (f32::from(s[1]) * a).round() as u8;
+                d[2] = (f32::from(s[2]) * a).round() as u8;
+                d[3] = s[3];
+            }
+            let bmp_props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            if let Ok(d2d_thumb) = rt.CreateBitmap(
+                D2D_SIZE_U {
+                    width: thumb_w,
+                    height: thumb_h,
+                },
+                Some(premul.as_ptr().cast()),
+                thumb_w * 4,
+                &bmp_props,
+            ) {
+                let box_w = 64.0_f32;
+                let box_h = 56.0_f32;
+                let ratio = (box_w / thumb_w as f32).min(box_h / thumb_h as f32);
+                let dw = thumb_w as f32 * ratio;
+                let dh = thumb_h as f32 * ratio;
+                let dx = 18.0 + (box_w - dw) * 0.5;
+                let dy = 14.0 + (box_h - dh) * 0.5;
+                let dst_rc = D2D_RECT_F {
+                    left: dx,
+                    top: dy,
+                    right: dx + dw,
+                    bottom: dy + dh,
+                };
+                rt.DrawBitmap(
+                    &d2d_thumb,
+                    Some(&dst_rc),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+        }
+
+        let fg = rt
+            .CreateSolidColorBrush(&theme.icon_primary.to_d2d(), None)
+            .map_err(|e| format!("{e}"))?;
+        let muted = rt
+            .CreateSolidColorBrush(&theme.icon_muted.with_alpha(0.85), None)
+            .map_err(|e| format!("{e}"))?;
+        let title_w: Vec<u16> = title.encode_utf16().collect();
+        let sub_w: Vec<u16> = subtitle.encode_utf16().collect();
+        rt.DrawText(
+            &title_w,
+            &fmt_title,
+            &D2D_RECT_F {
+                left: 94.0,
+                top: 20.0,
+                right: w_px as f32 - 16.0,
+                bottom: 42.0,
+            },
+            &fg,
+            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+        );
+        rt.DrawText(
+            &sub_w,
+            &fmt_sub,
+            &D2D_RECT_F {
+                left: 94.0,
+                top: 44.0,
+                right: w_px as f32 - 16.0,
+                bottom: 72.0,
+            },
+            &muted,
+            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+        );
+        let _ = rt.EndDraw(None, None);
+
+        let byte_len = (w_px as usize) * (h_px as usize) * 4;
+        let mut out = vec![0_u8; byte_len];
+        if !bits_ptr.is_null() {
+            ptr::copy_nonoverlapping(bits_ptr.cast::<u8>(), out.as_mut_ptr(), byte_len);
+        }
+
+        let _ = SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+        Ok(out)
+    }
+}
+
+unsafe fn present_toast(hwnd: HWND, state: &ToastState) -> Result<(), String> {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: state.width,
+            biHeight: -state.height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        bmiColors: [Default::default(); 1],
+    };
+
+    // SAFETY: Copies pre-rendered card pixels into a DIB and updates the layered window alpha/position.
+    unsafe {
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        let mut bits_ptr: *mut core::ffi::c_void = ptr::null_mut();
+        let bmp = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0)
+            .map_err(|e| {
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(None, screen_dc);
+                format!("{e}")
+            })?;
+        if !bits_ptr.is_null() {
+            ptr::copy_nonoverlapping(
+                state.surface_bgra.as_ptr(),
+                bits_ptr.cast::<u8>(),
+                state.surface_bgra.len(),
+            );
+        }
+        let old_obj = SelectObject(mem_dc, bmp.into());
+
+        let pt_dst = POINT {
+            x: state.target_x,
+            y: state.target_y + state.slide_y.value.round() as i32,
+        };
+        let size = SIZE {
+            cx: state.width,
+            cy: state.height,
+        };
+        let pt_src = POINT { x: 0, y: 0 };
+        let alpha_byte = (state.opacity.value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha_byte,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+
+        let _ = UpdateLayeredWindow(
+            hwnd,
+            Some(screen_dc),
+            Some(&pt_dst),
+            Some(&size),
+            Some(mem_dc),
+            Some(&pt_src),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+
+        let _ = SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn toast_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: Standard Win32 user-data pointer lifecycle (`WM_NCCREATE` .. `WM_NCDESTROY`).
+    unsafe {
+        if msg == WM_NCCREATE {
+            let cs = &*(lparam.0 as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ToastState;
+        if ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let state = &mut *ptr;
+
+        match msg {
+            WM_TIMER => {
+                let dt = state.clock.tick_dt();
+                state.elapsed_ms += dt * 1000.0;
+                if state.elapsed_ms > 2800.0 {
+                    state.opacity.set_target(0.0);
+                    state.slide_y.set_target(14.0);
+                }
+                let moving_y = state.slide_y.step(dt);
+                let moving_a = state.opacity.step(dt);
+                if state.elapsed_ms > 2800.0 && state.opacity.value <= 0.03 {
+                    let _ = KillTimer(Some(hwnd), TOAST_TIMER_ID);
+                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
+                }
+                if moving_y || moving_a || state.elapsed_ms < 500.0 {
+                    let _ = present_toast(hwnd, state);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                if let Some(ref path) = state.saved_path {
+                    let arg = HSTRING::from(format!("/select,\"{}\"", path.display()));
+                    let _ = ShellExecuteW(
+                        None,
+                        w!("open"),
+                        w!("explorer.exe"),
+                        PCWSTR(arg.as_ptr()),
+                        PCWSTR::null(),
+                        SW_SHOW,
+                    );
+                }
+                let _ = KillTimer(Some(hwnd), TOAST_TIMER_ID);
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(ptr));
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}

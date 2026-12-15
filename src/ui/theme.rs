@@ -50,18 +50,17 @@ impl Color {
 
 /// Curated Mac annotation palette: Red, Orange, Yellow, Green, Blue, White/Slate.
 pub const ANNOTATION_PALETTE: [Color; 6] = [
-    Color::rgba8(255, 59, 48, 1.0),  // macOS Red
-    Color::rgba8(255, 149, 0, 1.0),  // macOS Orange
-    Color::rgba8(255, 204, 0, 1.0),  // macOS Yellow
-    Color::rgba8(52, 199, 89, 1.0),  // macOS Green
-    Color::rgba8(0, 122, 255, 1.0),  // macOS Accent Blue
+    Color::rgba8(255, 59, 48, 1.0),   // macOS Red
+    Color::rgba8(255, 149, 0, 1.0),   // macOS Orange
+    Color::rgba8(255, 204, 0, 1.0),   // macOS Yellow
+    Color::rgba8(52, 199, 89, 1.0),   // macOS Green
+    Color::rgba8(0, 122, 255, 1.0),   // macOS Accent Blue
     Color::rgba8(242, 242, 247, 1.0), // Ceramic White
 ];
 
 /// Complete theme palette for Light Ceramic Frosted and Dark Translucent Glass.
 #[derive(Clone, Copy, Debug)]
 pub struct MacTheme {
-    pub mode: ThemeMode,
     pub accent: Color,
     pub scrim: Color,
     pub glass_tint: Color,
@@ -94,7 +93,6 @@ impl MacTheme {
     pub const fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Light => Self {
-                mode,
                 accent: Color::rgba8(0, 122, 255, 1.0),
                 scrim: Color::rgba8(14, 18, 26, 0.44),
                 glass_tint: Color::rgba8(248, 249, 252, 0.78),
@@ -121,7 +119,6 @@ impl MacTheme {
                 confirm_bottom: Color::rgba8(36, 174, 72, 1.0),
             },
             ThemeMode::Dark => Self {
-                mode,
                 accent: Color::rgba8(10, 132, 255, 1.0),
                 scrim: Color::rgba8(8, 10, 16, 0.50),
                 glass_tint: Color::rgba8(32, 34, 42, 0.74),

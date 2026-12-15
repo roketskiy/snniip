@@ -107,11 +107,7 @@ impl TrayIcon {
         if !self.added {
             return;
         }
-        let mut nid = build_nid(
-            self.hwnd,
-            self.hicon,
-            &format!("Snniip ({hotkey_label})"),
-        );
+        let mut nid = build_nid(self.hwnd, self.hicon, &format!("Snniip ({hotkey_label})"));
         nid.uFlags = NIF_TIP;
         // SAFETY: `nid` points to an active tray icon owned by `self.hwnd`.
         unsafe {
@@ -121,11 +117,7 @@ impl TrayIcon {
 
     /// Displays the native context menu at the cursor position and returns the chosen command.
     #[must_use]
-    pub fn show_context_menu(
-        &self,
-        hotkey_label: &str,
-        auto_start: bool,
-    ) -> Option<TrayCommand> {
+    pub fn show_context_menu(&self, hotkey_label: &str, auto_start: bool) -> Option<TrayCommand> {
         // SAFETY: `CreatePopupMenu` creates an empty HMENU owned by this function.
         let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
             return None;
@@ -289,7 +281,7 @@ fn create_mac_tray_icon() -> Result<HICON, String> {
     render_tray_squircle(pixels, SIZE as f32);
 
     // SAFETY: Creates a monochrome mask bitmap and builds the HICON from color + mask bitmaps.
-    let icon_res = unsafe {
+    unsafe {
         let mask_bmp: HBITMAP = CreateBitmap(SIZE, SIZE, 1, 1, None);
         let info = ICONINFO {
             fIcon: true.into(),
@@ -298,15 +290,13 @@ fn create_mac_tray_icon() -> Result<HICON, String> {
             hbmMask: mask_bmp,
             hbmColor: color_bmp,
         };
-        let hicon = CreateIconIndirect(&info)
-            .map_err(|err| format!("CreateIconIndirect failed: {err}"));
+        let hicon =
+            CreateIconIndirect(&info).map_err(|err| format!("CreateIconIndirect failed: {err}"));
         let _ = DeleteObject(mask_bmp.into());
         let _ = DeleteObject(color_bmp.into());
         let _ = DeleteDC(hdc);
         hicon
-    };
-
-    icon_res
+    }
 }
 
 fn render_tray_squircle(pixels: &mut [u32], size: f32) {

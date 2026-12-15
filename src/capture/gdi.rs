@@ -55,14 +55,8 @@ pub fn capture_gdi(bounds: ScreenBounds) -> Result<CapturedFrame, String> {
         }
 
         let mut bits_ptr: *mut core::ffi::c_void = ptr::null_mut();
-        let bmp = match CreateDIBSection(
-            Some(mem_dc),
-            &bmi,
-            DIB_RGB_COLORS,
-            &mut bits_ptr,
-            None,
-            0,
-        ) {
+        let bmp = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0)
+        {
             Ok(bmp) => bmp,
             Err(err) => {
                 let _ = DeleteDC(mem_dc);
@@ -104,7 +98,7 @@ pub fn capture_gdi(bounds: ScreenBounds) -> Result<CapturedFrame, String> {
 
         blit_res.map_err(|err| format!("BitBlt failed: {err}"))?;
 
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
 

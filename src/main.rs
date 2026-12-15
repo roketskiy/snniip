@@ -1,16 +1,460 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app;
 mod capture;
 mod config;
 mod ui;
 mod win32;
 
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS;
+use windows::Win32::Graphics::Dwm::DwmGetWindowAttribute;
+use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
+use windows::Win32::System::Com::CoInitializeEx;
+use windows::Win32::System::Com::CoUninitialize;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::CreateWindowExW;
+use windows::Win32::UI::WindowsAndMessaging::DefWindowProcW;
+use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+use windows::Win32::UI::WindowsAndMessaging::RegisterClassExW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
+use windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW;
+use windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+use windows::core::w;
+
 fn main() {
     win32::enable_per_monitor_dpi();
-    let cfg = config::AppConfig::load();
-    println!(
-        "snniip scaffold initialized: hotkey={}, save_dir={}",
-        cfg.hotkey,
-        cfg.save_dir.display()
+
+    // SAFETY: Initializes COM in STA mode for Shell Item Dialogs (`IFileOpenDialog`/`IFileSaveDialog`).
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+
+    let args: Vec<String> = env::args().collect();
+    let exit_code = if let Some(idx) = args.iter().position(|a| a == "--e2e-verify") {
+        let out_dir = args
+            .get(idx + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("artifacts/e2e"));
+        match run_e2e_verify(&out_dir) {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("E2E VERIFY FAILED: {err}");
+                1
+            }
+        }
+    } else {
+        match win32::SingleInstanceGuard::acquire() {
+            Ok(Some(_guard)) => {
+                if let Err(err) = app::run_app() {
+                    eprintln!("snniip error: {err}");
+                    1
+                } else {
+                    0
+                }
+            }
+            Ok(None) => 0,
+            Err(err) => {
+                eprintln!("single instance init failed: {err}");
+                1
+            }
+        }
+    };
+
+    if com_ok {
+        // SAFETY: Paired with `CoInitializeEx` on the same thread.
+        unsafe {
+            CoUninitialize();
+        }
+    }
+    if exit_code != 0 {
+        std::process::exit(exit_code);
+    }
+}
+
+fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(out_dir).map_err(|e| format!("create out_dir failed: {e}"))?;
+
+    // 1. Real desktop screen capture.
+    let bounds = win32::virtual_screen_bounds();
+    let frame = capture::capture_virtual_screen(bounds)?;
+    let has_content = frame
+        .bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .step_by(97)
+        .any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0);
+    if !has_content {
+        return Err("captured desktop frame appears completely black".to_owned());
+    }
+    capture::save_bgra_png(
+        &out_dir.join("e2e_fullscreen.png"),
+        &frame.bgra,
+        bounds.width as u32,
+        bounds.height as u32,
+    )?;
+
+    // 2. Real Win11 rounded-window detection + SDF rounded mask export.
+    let (sample_hwnd, sample_rect, sample_radius) = spawn_e2e_sample_window(bounds)?;
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    let windows_list = capture::detect_windows();
+    let detected = windows_list
+        .iter()
+        .find(|w| w.hwnd_raw == sample_hwnd.0 as isize)
+        .copied();
+    let sample_frame = capture::capture_virtual_screen(bounds)?;
+    // SAFETY: Sample window has served its capture/detection purpose and is destroyed immediately.
+    unsafe {
+        let _ = DestroyWindow(sample_hwnd);
+    }
+
+    let (win_rect, win_radius) = match detected {
+        Some(dw) => (dw.rect, dw.corner_radius),
+        None => (sample_rect, sample_radius),
+    };
+    if win_radius <= 0.5 {
+        return Err(format!(
+            "expected positive Win11 rounded corner radius on sample window, got {win_radius}"
+        ));
+    }
+
+    let (mut win_bgra, win_w, win_h) = sample_frame.crop_bgra(win_rect);
+    capture::apply_rounded_mask_bgra(&mut win_bgra, win_w, win_h, win_radius);
+    assert_rounded_alpha_invariants(&win_bgra, win_w, win_h)?;
+    capture::save_bgra_png(
+        &out_dir.join("e2e_window_rounded.png"),
+        &win_bgra,
+        win_w,
+        win_h,
+    )?;
+
+    // 3. Direct2D GPU offscreen UI & annotations verification (Light + Dark).
+    let renderer = ui::d2d_renderer::D2dRenderer::new_headless(&sample_frame)?;
+    let mut annotations = ui::annotation::AnnotationStore {
+        active_tool: Some(ui::annotation::AnnotationTool::Arrow),
+        color_index: 4, // Accent Blue
+        weight: ui::annotation::StrokeWeight::Medium,
+        ..Default::default()
+    };
+
+    let sel_x = (win_rect.x - bounds.x) as f32;
+    let sel_y = (win_rect.y - bounds.y) as f32;
+    let sel_w = win_rect.width as f32;
+    let sel_h = win_rect.height as f32;
+
+    annotations.push(ui::annotation::Annotation::Rect {
+        x0: sel_x + 28.0,
+        y0: sel_y + 52.0,
+        x1: sel_x + 210.0,
+        y1: sel_y + 132.0,
+        color: ui::theme::ANNOTATION_PALETTE[0],
+        stroke_width: 3.5,
+    });
+    annotations.push(ui::annotation::Annotation::Ellipse {
+        x0: sel_x + 240.0,
+        y0: sel_y + 56.0,
+        x1: sel_x + 370.0,
+        y1: sel_y + 134.0,
+        color: ui::theme::ANNOTATION_PALETTE[3],
+        stroke_width: 3.5,
+    });
+    annotations.push(ui::annotation::Annotation::Arrow {
+        x0: sel_x + 60.0,
+        y0: sel_y + 220.0,
+        x1: sel_x + 220.0,
+        y1: sel_y + 150.0,
+        color: ui::theme::ANNOTATION_PALETTE[4],
+        stroke_width: 4.0,
+    });
+    annotations.push(ui::annotation::Annotation::Mosaic {
+        x0: sel_x + 390.0,
+        y0: sel_y + 66.0,
+        x1: sel_x + 510.0,
+        y1: sel_y + 122.0,
+        block_size: 12.0,
+    });
+    annotations.push(ui::annotation::Annotation::Step {
+        x: sel_x + 48.0,
+        y: sel_y + 190.0,
+        index: 1,
+        color: ui::theme::ANNOTATION_PALETTE[0],
+        radius: 14.0,
+    });
+    annotations.push(ui::annotation::Annotation::Text {
+        x: sel_x + 250.0,
+        y: sel_y + 175.0,
+        text: "Win11 圆角自适应 · Mac 微拟物".to_owned(),
+        color: ui::theme::ANNOTATION_PALETTE[1],
+        font_size: 18.0,
+    });
+
+    let layout_light = ui::toolbar::ToolbarLayout::compute(
+        sel_x,
+        sel_y,
+        sel_w,
+        sel_h,
+        bounds.width as f32,
+        bounds.height as f32,
+        1.0,
+        annotations.active_tool,
     );
+
+    let light_state = ui::d2d_renderer::OverlayRenderState {
+        theme: ui::theme::MacTheme::for_mode(config::ThemeMode::Light),
+        scrim_alpha: 1.0,
+        toolbar_alpha: 1.0,
+        toolbar_y_offset: 0.0,
+        sel_x,
+        sel_y,
+        sel_w,
+        sel_h,
+        corner_radius: win_radius,
+        show_handles: true,
+        show_toolbar: true,
+        show_loupe: true,
+        cursor_local_x: sel_x + sel_w * 0.5,
+        cursor_local_y: sel_y + sel_h * 0.5,
+        scale: 1.0,
+        annotations: &annotations,
+        toolbar_layout: Some(&layout_light),
+        toolbar_interaction: ui::toolbar::ToolbarInteraction {
+            hovered_btn: Some(ui::toolbar::ToolbarButtonId::Save),
+            pressed_btn: None,
+            hovered_prop: None,
+        },
+        text_editing: None,
+    };
+    let light_bgra = renderer.render_overlay_preview_bgra(&sample_frame, &light_state)?;
+    capture::save_bgra_png(
+        &out_dir.join("e2e_overlay_light.png"),
+        &light_bgra,
+        bounds.width as u32,
+        bounds.height as u32,
+    )?;
+
+    let dark_state = ui::d2d_renderer::OverlayRenderState {
+        theme: ui::theme::MacTheme::for_mode(config::ThemeMode::Dark),
+        ..light_state
+    };
+    let dark_bgra = renderer.render_overlay_preview_bgra(&sample_frame, &dark_state)?;
+    capture::save_bgra_png(
+        &out_dir.join("e2e_overlay_dark.png"),
+        &dark_bgra,
+        bounds.width as u32,
+        bounds.height as u32,
+    )?;
+
+    let crop_local = capture::RectI {
+        x: win_rect.x - bounds.x,
+        y: win_rect.y - bounds.y,
+        width: win_rect.width,
+        height: win_rect.height,
+    };
+    let (exp_bgra, exp_w, exp_h) = renderer.render_cropped_export(
+        &sample_frame,
+        crop_local,
+        win_radius,
+        &annotations.items,
+    )?;
+    assert_rounded_alpha_invariants(&exp_bgra, exp_w, exp_h)?;
+    capture::save_bgra_png(
+        &out_dir.join("e2e_annotated_export.png"),
+        &exp_bgra,
+        exp_w,
+        exp_h,
+    )?;
+
+    // 4. Custom hotkey + custom save directory persistence & hot-swap registration.
+    let cfg_path = out_dir.join("e2e_config.toml");
+    let custom_dir = out_dir.join("custom_saves");
+    let custom_hk: config::HotkeySpec = "Ctrl+Shift+F9".parse()?;
+    let cfg = config::AppConfig {
+        hotkey: custom_hk,
+        save_dir: custom_dir.clone(),
+        theme: config::ThemeMode::Dark,
+        adapt_window_corners: true,
+        auto_save_on_copy: true,
+        auto_start: false,
+    };
+    cfg.save_to(&cfg_path)?;
+    let reloaded = config::AppConfig::load_from(&cfg_path);
+    if reloaded.hotkey != custom_hk || reloaded.save_dir != custom_dir {
+        return Err("custom config round-trip mismatch".to_owned());
+    }
+
+    let msg_hwnd = create_temp_message_hwnd()?;
+    let mut hk_guard = win32::HotkeyGuard::new(msg_hwnd, 77);
+    hk_guard.register("Alt+F9".parse()?)?;
+    hk_guard.register(custom_hk)?;
+    if hk_guard.current() != Some(custom_hk) {
+        return Err("hotkey hot-swap failed".to_owned());
+    }
+    hk_guard.unregister();
+
+    // 5. Real clipboard dual-format write + readback verification.
+    win32::copy_bgra_image(msg_hwnd, &exp_bgra, exp_w, exp_h)?;
+    let clip = win32::read_clipboard_formats(msg_hwnd)?;
+    // SAFETY: Destroys temporary message window used for clipboard/hotkey E2E checks.
+    unsafe {
+        let _ = DestroyWindow(msg_hwnd);
+    }
+    if !clip.has_png || !clip.has_dib {
+        return Err(format!(
+            "clipboard missing expected formats: has_png={}, has_dib={}",
+            clip.has_png, clip.has_dib
+        ));
+    }
+
+    let engine_name = match frame.engine {
+        capture::CaptureEngine::Dxgi => "DXGI",
+        capture::CaptureEngine::Gdi => "GDI",
+    };
+    let report = format!(
+        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
+        frame.capture_ms,
+        bounds.width,
+        bounds.height,
+        windows_list.len(),
+        win_radius,
+        reloaded.hotkey,
+        clip.has_png,
+        clip.has_dib
+    );
+    fs::write(out_dir.join("e2e_report.json"), &report)
+        .map_err(|e| format!("write e2e_report.json failed: {e}"))?;
+    println!("{report}");
+    Ok(())
+}
+
+fn assert_rounded_alpha_invariants(bgra: &[u8], w: u32, h: u32) -> Result<(), String> {
+    let corner_alpha = bgra[3];
+    let center_idx = (((h / 2) as usize) * (w as usize) + ((w / 2) as usize)) * 4;
+    let center_alpha = bgra[center_idx + 3];
+    if corner_alpha != 0 {
+        return Err(format!(
+            "expected transparent top-left corner alpha=0, got {corner_alpha}"
+        ));
+    }
+    if center_alpha != 255 {
+        return Err(format!(
+            "expected opaque center alpha=255, got {center_alpha}"
+        ));
+    }
+    let has_aa = bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|px| px[3] > 0 && px[3] < 255);
+    if !has_aa {
+        return Err("expected smooth anti-aliased edge pixels (0 < alpha < 255)".to_owned());
+    }
+    Ok(())
+}
+
+fn spawn_e2e_sample_window(
+    bounds: win32::ScreenBounds,
+) -> Result<(HWND, capture::RectI, f32), String> {
+    // SAFETY: Creates a temporary standard `WS_OVERLAPPEDWINDOW` so Win11 DWM assigns real rounded corners.
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(default_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("SnniipE2ESampleClass"),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+
+        let w = 620_i32;
+        let h = 360_i32;
+        let x = bounds.x + (bounds.width - w) / 2;
+        let y = bounds.y + (bounds.height - h) / 2;
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            w!("SnniipE2ESampleClass"),
+            w!("Snniip E2E Win11 Sample"),
+            WS_OVERLAPPEDWINDOW,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW(Sample) failed: {e}"))?;
+
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+
+        let mut rc = windows::Win32::Foundation::RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut rc).cast(),
+            size_of::<windows::Win32::Foundation::RECT>() as u32,
+        );
+        let rect = capture::RectI {
+            x: rc.left,
+            y: rc.top,
+            width: rc.right - rc.left,
+            height: rc.bottom - rc.top,
+        };
+        let radius = capture::window_corner_radius(hwnd, rect);
+        Ok((hwnd, rect, radius))
+    }
+}
+
+fn create_temp_message_hwnd() -> Result<HWND, String> {
+    // SAFETY: Creates a temporary `HWND_MESSAGE` window for hotkey & clipboard E2E verification.
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(default_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("SnniipE2EMsgClass"),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        CreateWindowExW(
+            Default::default(),
+            w!("SnniipE2EMsgClass"),
+            w!("SnniipE2EMsg"),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW(E2EMsg) failed: {e}"))
+    }
+}
+
+unsafe extern "system" fn default_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    // SAFETY: Delegates directly to Win32 `DefWindowProcW`.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }

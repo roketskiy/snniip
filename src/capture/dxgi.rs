@@ -18,12 +18,12 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::Win32::Graphics::Dxgi::CreateDXGIFactory1;
+use windows::Win32::Graphics::Dxgi::DXGI_OUTDUPL_FRAME_INFO;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
 use windows::Win32::Graphics::Dxgi::IDXGIFactory1;
 use windows::Win32::Graphics::Dxgi::IDXGIOutput1;
 use windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication;
 use windows::Win32::Graphics::Dxgi::IDXGIResource;
-use windows::Win32::Graphics::Dxgi::DXGI_OUTDUPL_FRAME_INFO;
 use windows::core::Interface;
 
 use super::frame::CaptureEngine;
@@ -38,8 +38,8 @@ pub fn capture_dxgi(bounds: ScreenBounds) -> Result<CapturedFrame, String> {
 
     // SAFETY: Creates temporary DXGI factory, D3D11 device, and output duplication, releasing all on scope exit.
     unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1()
-            .map_err(|err| format!("CreateDXGIFactory1 failed: {err}"))?;
+        let factory: IDXGIFactory1 =
+            CreateDXGIFactory1().map_err(|err| format!("CreateDXGIFactory1 failed: {err}"))?;
         let adapter: IDXGIAdapter1 = factory
             .EnumAdapters1(0)
             .map_err(|err| format!("EnumAdapters1(0) failed: {err}"))?;
@@ -80,7 +80,8 @@ pub fn capture_dxgi(bounds: ScreenBounds) -> Result<CapturedFrame, String> {
         .map_err(|err| format!("D3D11CreateDevice failed: {err}"))?;
 
         let device = device.ok_or_else(|| "D3D11CreateDevice returned null device".to_owned())?;
-        let context = context.ok_or_else(|| "D3D11CreateDevice returned null context".to_owned())?;
+        let context =
+            context.ok_or_else(|| "D3D11CreateDevice returned null context".to_owned())?;
 
         let duplication: IDXGIOutputDuplication = output1
             .DuplicateOutput(&device)
@@ -149,7 +150,7 @@ pub fn capture_dxgi(bounds: ScreenBounds) -> Result<CapturedFrame, String> {
 
             // Force opaque alpha and verify frame is not completely empty/all-zero.
             let mut has_non_zero = false;
-            for px in bgra.chunks_exact_mut(4) {
+            for px in bgra.as_chunks_mut::<4>().0 {
                 if px[0] != 0 || px[1] != 0 || px[2] != 0 {
                     has_non_zero = true;
                 }

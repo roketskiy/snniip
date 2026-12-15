@@ -20,17 +20,6 @@ pub enum ThemeMode {
     Dark,
 }
 
-impl ThemeMode {
-    /// Toggles between light and dark theme.
-    #[must_use]
-    pub const fn toggled(self) -> Self {
-        match self {
-            Self::Light => Self::Dark,
-            Self::Dark => Self::Light,
-        }
-    }
-}
-
 /// Application configuration persisted on disk.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppConfig {

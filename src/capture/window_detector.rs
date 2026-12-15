@@ -1,6 +1,5 @@
 //! Visible window enumeration (Z-order) and Windows 11 DWM rounded-corner radius detection.
 
-use windows_core::BOOL;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::Foundation::RECT;
@@ -30,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
 use windows::Win32::UI::WindowsAndMessaging::WS_CAPTION;
 use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW;
 use windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME;
+use windows_core::BOOL;
 
 use super::frame::RectI;
 use crate::win32::dpi::window_dpi_scale;

@@ -142,10 +142,7 @@ impl FromStr for HotkeySpec {
 /// Returns true if `vk` is a modifier-only virtual key.
 #[must_use]
 pub fn is_modifier_vk(vk: u32) -> bool {
-    matches!(
-        vk,
-        0x10 | 0x11 | 0x12 | 0xA0..=0xA5 | 0x5B | 0x5C
-    )
+    matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
 }
 
 fn vk_to_name(vk: u32) -> String {

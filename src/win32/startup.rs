@@ -33,14 +33,12 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
     }
 
     let result = if enabled {
-        let exe_path = env::current_exe()
-            .map_err(|err| format!("current_exe failed: {err}"))?;
+        let exe_path = env::current_exe().map_err(|err| format!("current_exe failed: {err}"))?;
         let quoted = format!("\"{}\"", exe_path.to_string_lossy());
         let wide: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: `wide` is null-terminated UTF-16 and `bytes` views its initialized memory.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2)
-        };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
         // SAFETY: `hkey` is an open registry key and `bytes` is a valid `REG_SZ` payload.
         let write_status = unsafe { RegSetValueExW(hkey, w!("Snniip"), None, REG_SZ, Some(bytes)) };
         if write_status.is_err() {
