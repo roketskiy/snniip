@@ -3,7 +3,6 @@
 use std::ptr;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::BI_RGB;
 use windows::Win32::Graphics::Gdi::BITMAPINFO;
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
@@ -22,25 +21,11 @@ use windows::Win32::UI::Shell::NIM_DELETE;
 use windows::Win32::UI::Shell::NIM_MODIFY;
 use windows::Win32::UI::Shell::NOTIFYICONDATAW;
 use windows::Win32::UI::Shell::Shell_NotifyIconW;
-use windows::Win32::UI::WindowsAndMessaging::AppendMenuW;
 use windows::Win32::UI::WindowsAndMessaging::CreateIconIndirect;
-use windows::Win32::UI::WindowsAndMessaging::CreatePopupMenu;
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
-use windows::Win32::UI::WindowsAndMessaging::DestroyMenu;
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows::Win32::UI::WindowsAndMessaging::ICONINFO;
-use windows::Win32::UI::WindowsAndMessaging::MF_CHECKED;
-use windows::Win32::UI::WindowsAndMessaging::MF_SEPARATOR;
-use windows::Win32::UI::WindowsAndMessaging::MF_STRING;
-use windows::Win32::UI::WindowsAndMessaging::MF_UNCHECKED;
-use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
-use windows::Win32::UI::WindowsAndMessaging::TPM_BOTTOMALIGN;
-use windows::Win32::UI::WindowsAndMessaging::TPM_LEFTALIGN;
-use windows::Win32::UI::WindowsAndMessaging::TPM_RETURNCMD;
-use windows::Win32::UI::WindowsAndMessaging::TrackPopupMenu;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
-use windows::core::PCWSTR;
 
 /// Custom window message ID used for tray icon notifications.
 pub const WM_TRAY_ICON: u32 = WM_APP + 10;
@@ -54,20 +39,6 @@ pub enum TrayCommand {
     OpenSettings = 1004,
     ToggleAutoStart = 1005,
     Exit = 1006,
-}
-
-impl TrayCommand {
-    fn from_id(id: u32) -> Option<Self> {
-        match id {
-            1001 => Some(Self::CaptureNow),
-            1002 => Some(Self::CaptureDelayed3s),
-            1003 => Some(Self::OpenSaveDir),
-            1004 => Some(Self::OpenSettings),
-            1005 => Some(Self::ToggleAutoStart),
-            1006 => Some(Self::Exit),
-            _ => None,
-        }
-    }
 }
 
 /// Manages the Win32 notification area icon and procedural HICON lifetime.
@@ -114,90 +85,6 @@ impl TrayIcon {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
-
-    /// Displays the native context menu at the cursor position and returns the chosen command.
-    #[must_use]
-    pub fn show_context_menu(&self, hotkey_label: &str, auto_start: bool) -> Option<TrayCommand> {
-        // SAFETY: `CreatePopupMenu` creates an empty HMENU owned by this function.
-        let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
-            return None;
-        };
-
-        let capture_label = wide_z(&format!("立即截图 ({hotkey_label})"));
-        let delay_label = wide_z("延迟 3 秒截图");
-        let folder_label = wide_z("打开保存目录");
-        let settings_label = wide_z("偏好设置...");
-        let autostart_label = wide_z("开机自启动");
-        let exit_label = wide_z("退出 Snniip");
-
-        let auto_flags = if auto_start {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING | MF_UNCHECKED
-        };
-
-        // SAFETY: `hmenu` is valid and all `wide_z` buffers remain alive across `AppendMenuW` calls.
-        unsafe {
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                TrayCommand::CaptureNow as usize,
-                PCWSTR(capture_label.as_ptr()),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                TrayCommand::CaptureDelayed3s as usize,
-                PCWSTR(delay_label.as_ptr()),
-            );
-            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                TrayCommand::OpenSaveDir as usize,
-                PCWSTR(folder_label.as_ptr()),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                TrayCommand::OpenSettings as usize,
-                PCWSTR(settings_label.as_ptr()),
-            );
-            let _ = AppendMenuW(
-                hmenu,
-                auto_flags,
-                TrayCommand::ToggleAutoStart as usize,
-                PCWSTR(autostart_label.as_ptr()),
-            );
-            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(
-                hmenu,
-                MF_STRING,
-                TrayCommand::Exit as usize,
-                PCWSTR(exit_label.as_ptr()),
-            );
-        }
-
-        let mut pt = POINT::default();
-        // SAFETY: `pt` is a valid stack `POINT`, `SetForegroundWindow` ensures menu dismissal on click-away.
-        let cmd_id = unsafe {
-            let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
-            let chosen = TrackPopupMenu(
-                hmenu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD,
-                pt.x,
-                pt.y,
-                Some(0),
-                self.hwnd,
-                None,
-            );
-            let _ = DestroyMenu(hmenu);
-            chosen.0 as u32
-        };
-
-        TrayCommand::from_id(cmd_id)
-    }
 }
 
 impl Drop for TrayIcon {
@@ -232,10 +119,6 @@ fn build_nid(hwnd: HWND, hicon: HICON, tip: &str) -> NOTIFYICONDATAW {
     let count = encoded.len().min(max_len);
     nid.szTip[..count].copy_from_slice(&encoded[..count]);
     nid
-}
-
-fn wide_z(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Procedurally renders a crisp 32x32 Mac-style rounded squircle icon with viewfinder accents.

@@ -319,7 +319,6 @@ struct SettingsState {
     rt: ID2D1HwndRenderTarget,
     stroke_round: ID2D1StrokeStyle,
     fmt_header: IDWriteTextFormat,
-    fmt_badge: IDWriteTextFormat,
     fmt_section: IDWriteTextFormat,
     fmt_title: IDWriteTextFormat,
     fmt_sub: IDWriteTextFormat,
@@ -425,7 +424,6 @@ pub fn open_settings_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, S
             DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| format!("{e}"))?;
 
         let fmt_header = make_fmt(&dwrite, 14.5 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-        let fmt_badge = make_fmt(&dwrite, 10.5 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
         let fmt_section = make_fmt(&dwrite, 11.5 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
         let fmt_title = make_fmt(&dwrite, 13.0 * scale, DWRITE_FONT_WEIGHT_MEDIUM, false)?;
         let fmt_sub = make_fmt(&dwrite, 11.2 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
@@ -462,7 +460,6 @@ pub fn open_settings_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, S
             rt,
             stroke_round,
             fmt_header,
-            fmt_badge,
             fmt_section,
             fmt_title,
             fmt_sub,
@@ -893,27 +890,11 @@ impl SettingsState {
                 D2D_RECT_F {
                     left: logo_rc.right + 10.0 * s,
                     top: 0.0,
-                    right: logo_rc.right + 142.0 * s,
+                    right: logo_rc.right + 160.0 * s,
                     bottom: rects.header.bottom,
                 },
                 "Snniip 偏好设置",
             );
-
-            let ver_rc = D2D_RECT_F {
-                left: logo_rc.right + 132.0 * s,
-                top: (rects.header.bottom - 18.0 * s) * 0.5,
-                right: logo_rc.right + 172.0 * s,
-                bottom: (rects.header.bottom + 18.0 * s) * 0.5,
-            };
-            let ver_rr = D2D1_ROUNDED_RECT {
-                rect: ver_rc,
-                radiusX: 9.0 * s,
-                radiusY: 9.0 * s,
-            };
-            self.rt.FillRoundedRectangle(&ver_rr, &br_track);
-            self.rt
-                .DrawRoundedRectangle(&ver_rr, &br_track_bd, 1.0, None);
-            draw_text(&self.rt, &self.fmt_badge, &br_sub, ver_rc, "v0.1");
 
             // Windows-style top-right Minimize & Close buttons.
             draw_win_caption_btn(

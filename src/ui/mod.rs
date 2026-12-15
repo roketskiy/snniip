@@ -10,3 +10,4 @@ pub mod spring;
 pub mod theme;
 pub mod toast;
 pub mod toolbar;
+pub mod tray_menu;

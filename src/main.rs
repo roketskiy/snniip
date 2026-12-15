@@ -431,6 +431,33 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     verify_interactive_settings(out_dir, bounds)?;
     verify_interactive_toasts(&exp_bgra, exp_w, exp_h)?;
 
+    let (tm_light, tm_lw, tm_lh) = ui::tray_menu::render_tray_menu_preview(
+        config::ThemeMode::Light,
+        "Alt+A",
+        true,
+        Some(0),
+        1.25,
+    )?;
+    capture::save_bgra_png(
+        &out_dir.join("e2e_tray_menu_light.png"),
+        &tm_light,
+        tm_lw,
+        tm_lh,
+    )?;
+    let (tm_dark, tm_dw, tm_dh) = ui::tray_menu::render_tray_menu_preview(
+        config::ThemeMode::Dark,
+        "Alt+A",
+        true,
+        Some(5),
+        1.25,
+    )?;
+    capture::save_bgra_png(
+        &out_dir.join("e2e_tray_menu_dark.png"),
+        &tm_dark,
+        tm_dw,
+        tm_dh,
+    )?;
+
     // 6. Real clipboard dual-format write + readback verification.
     win32::copy_bgra_image(msg_hwnd, &exp_bgra, exp_w, exp_h)?;
     let clip = win32::read_clipboard_formats(msg_hwnd)?;

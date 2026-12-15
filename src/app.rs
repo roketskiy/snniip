@@ -351,10 +351,14 @@ unsafe extern "system" fn app_wnd_proc(
                     state.start_capture(hwnd);
                 } else if event == WM_RBUTTONUP {
                     let label = state.config.hotkey.to_string();
-                    if let Some(cmd) = state
-                        .tray
-                        .show_context_menu(&label, state.config.auto_start)
-                    {
+                    let cmd = crate::ui::tray_menu::show_tray_menu(
+                        hwnd,
+                        state.config.theme,
+                        &label,
+                        state.config.auto_start,
+                    );
+                    AppState::schedule_idle_trim(hwnd, 600);
+                    if let Some(cmd) = cmd {
                         match cmd {
                             TrayCommand::CaptureNow => state.start_capture(hwnd),
                             TrayCommand::CaptureDelayed3s => {
