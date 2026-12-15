@@ -62,7 +62,34 @@ fn main() {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
 
     let args: Vec<String> = env::args().collect();
-    let exit_code = if let Some(idx) = args.iter().position(|a| a == "--e2e-verify") {
+    let exit_code = if args.iter().any(|a| a == "--worker-capture") {
+        match app::run_capture_worker() {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("snniip capture worker error: {err}");
+                1
+            }
+        }
+    } else if args.iter().any(|a| a == "--worker-settings") {
+        match app::run_settings_worker() {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("snniip settings worker error: {err}");
+                1
+            }
+        }
+    } else if let Some(idx) = args.iter().position(|a| a == "--worker-toast") {
+        let theme = args.get(idx + 1).map(String::as_str).unwrap_or("light");
+        let title = args.get(idx + 2).map(String::as_str).unwrap_or("Snniip");
+        let subtitle = args.get(idx + 3).map(String::as_str).unwrap_or("");
+        match app::run_toast_worker(theme, title, subtitle) {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("snniip toast worker error: {err}");
+                1
+            }
+        }
+    } else if let Some(idx) = args.iter().position(|a| a == "--e2e-verify") {
         let out_dir = args
             .get(idx + 1)
             .map(PathBuf::from)
@@ -741,25 +768,43 @@ fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> R
     let cw = (client.right - client.left) as f32;
     let ch = (client.bottom - client.top) as f32;
     let scale = win32::dpi::window_dpi_scale(sh).max(1.0);
-    if cw < 500.0 * scale || ch < 410.0 * scale {
+    if cw < 560.0 * scale || ch < 540.0 * scale {
         return Err(format!(
             "settings client area too small for DPI scale {scale}: {cw}x{ch}"
         ));
     }
 
-    let snap_frame = capture::capture_virtual_screen(bounds)?;
+    let snap_light = capture::capture_virtual_screen(bounds)?;
     let win_rect = capture::RectI {
         x: rc.left,
         y: rc.top,
         width: rc.right - rc.left,
         height: rc.bottom - rc.top,
     };
-    let (s_bgra, s_w, s_h) = snap_frame.crop_bgra(win_rect);
-    capture::save_bgra_png(&out_dir.join("e2e_settings_window.png"), &s_bgra, s_w, s_h)?;
+    let (l_bgra, l_w, l_h) = snap_light.crop_bgra(win_rect);
+    capture::save_bgra_png(&out_dir.join("e2e_settings_light.png"), &l_bgra, l_w, l_h)?;
+    capture::save_bgra_png(&out_dir.join("e2e_settings_window.png"), &l_bgra, l_w, l_h)?;
 
-    // Click Cancel button at bottom-right area (save_btn is at right - 24*s, cancel_btn is left of it).
-    let cancel_x = cw - (24.0 + 116.0 + 50.0) * scale;
-    let cancel_y = ch - 36.0 * scale;
+    // Click Dark segmented control button on Row 5 (card2_top=246, row5=[370..432], track right=cw-36).
+    let dark_x = cw - (22.0 + 14.0 + 48.0) * scale;
+    let dark_y = (86.0 + 124.0 + 36.0 + 124.0 + 31.0) * scale;
+    send_click(sh, dark_x, dark_y);
+    for _ in 0..16 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        pump_messages();
+    }
+
+    let snap_dark = capture::capture_virtual_screen(bounds)?;
+    let (d_bgra, d_w, d_h) = snap_dark.crop_bgra(win_rect);
+    capture::save_bgra_png(&out_dir.join("e2e_settings_dark.png"), &d_bgra, d_w, d_h)?;
+
+    // Click Reset Default button at bottom-left, then Cancel button at bottom-right.
+    let reset_x = (22.0 + 44.0) * scale;
+    let reset_y = ch - 32.0 * scale;
+    send_click(sh, reset_x, reset_y);
+    pump_messages();
+
+    let (cancel_x, cancel_y) = ui::settings_window::cancel_button_center(cw, ch, scale);
     send_click(sh, cancel_x, cancel_y);
     pump_messages();
 

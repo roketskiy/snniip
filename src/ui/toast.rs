@@ -65,6 +65,7 @@ use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 use windows::Win32::UI::WindowsAndMessaging::ULW_ALPHA;
 use windows::Win32::UI::WindowsAndMessaging::UpdateLayeredWindow;
+use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
 use windows::Win32::UI::WindowsAndMessaging::WM_NCCREATE;
 use windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY;
@@ -86,7 +87,11 @@ use crate::config::ThemeMode;
 
 const TOAST_TIMER_ID: usize = 1;
 
+/// Posted to `notify_hwnd` when a toast popup finishes and is destroyed.
+pub const WM_TOAST_CLOSED: u32 = WM_APP + 24;
+
 struct ToastState {
+    notify_hwnd: Option<HWND>,
     target_x: i32,
     target_y: i32,
     width: i32,
@@ -109,7 +114,35 @@ pub fn show_capture_toast(
     subtitle: &str,
     saved_path: Option<PathBuf>,
 ) {
+    show_capture_toast_with_notify(
+        theme_mode, thumb_bgra, thumb_w, thumb_h, title, subtitle, saved_path, None,
+    );
+}
+
+/// Shows a transient Mac-style thumbnail preview card and optionally notifies `notify_hwnd` on close.
+#[allow(clippy::too_many_arguments)]
+pub fn show_capture_toast_with_notify(
+    theme_mode: ThemeMode,
+    thumb_bgra: &[u8],
+    thumb_w: u32,
+    thumb_h: u32,
+    title: &str,
+    subtitle: &str,
+    saved_path: Option<PathBuf>,
+    notify_hwnd: Option<HWND>,
+) {
     if register_toast_class().is_err() {
+        if let Some(nh) = notify_hwnd {
+            // SAFETY: Posts `WM_TOAST_CLOSED` so a waiting worker process does not hang.
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(nh),
+                    WM_TOAST_CLOSED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
         return;
     }
 
@@ -139,7 +172,20 @@ pub fn show_capture_toast(
         subtitle,
     ) {
         Ok(buf) => buf,
-        Err(_) => return,
+        Err(_) => {
+            if let Some(nh) = notify_hwnd {
+                // SAFETY: Posts `WM_TOAST_CLOSED` if rendering failed so a waiting worker can exit.
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        Some(nh),
+                        WM_TOAST_CLOSED,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+            return;
+        }
     };
 
     let mut slide_y = SpringValue::new(26.0, 320.0, 30.0);
@@ -148,6 +194,7 @@ pub fn show_capture_toast(
     opacity.set_target(1.0);
 
     let state = Box::new(ToastState {
+        notify_hwnd,
         target_x,
         target_y,
         width: card_w,
@@ -606,6 +653,14 @@ unsafe extern "system" fn toast_wnd_proc(
                 LRESULT(0)
             }
             WM_NCDESTROY => {
+                if let Some(nh) = state.notify_hwnd {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        Some(nh),
+                        WM_TOAST_CLOSED,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(ptr));
                 DefWindowProcW(hwnd, msg, wparam, lparam)

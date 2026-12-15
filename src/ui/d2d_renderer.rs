@@ -81,6 +81,7 @@ use windows::Win32::Graphics::Dxgi::DXGI_SWAP_EFFECT_FLIP_DISCARD;
 use windows::Win32::Graphics::Dxgi::DXGI_USAGE_RENDER_TARGET_OUTPUT;
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice3;
 use windows::Win32::Graphics::Dxgi::IDXGIFactory1;
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
@@ -137,8 +138,9 @@ pub struct OverlayRenderState<'a> {
 /// Reuses cached brushes and 1/4-res blurred backdrop so each frame executes with zero COM allocations.
 /// Dropped immediately when the capture overlay closes so background idle memory stays near zero.
 pub struct D2dRenderer {
-    _d3d_device: ID3D11Device,
+    d3d_device: ID3D11Device,
     d2d_factory: ID2D1Factory1,
+    d2d_device: ID2D1Device,
     d2d_context: ID2D1DeviceContext,
     swap_chain: Option<IDXGISwapChain1>,
     target_bmp: Option<ID2D1Bitmap1>,
@@ -365,8 +367,9 @@ impl D2dRenderer {
                 .map_err(|err| format!("CreateStrokeStyle failed: {err}"))?;
 
             Ok(Self {
-                _d3d_device: d3d_device,
+                d3d_device,
                 d2d_factory,
+                d2d_device,
                 d2d_context,
                 swap_chain,
                 target_bmp,
@@ -2304,5 +2307,25 @@ unsafe fn readback_bitmap(
         }
         let _ = cpu_bmp.Unmap();
         Ok(out)
+    }
+}
+
+impl Drop for D2dRenderer {
+    fn drop(&mut self) {
+        // SAFETY: Explicitly detaches render targets and flushes/trims D2D1, D3D11, and DXGI caches
+        // before COM interfaces are released.
+        unsafe {
+            self.d2d_context.SetTarget(None);
+            self.target_bmp = None;
+            self.swap_chain = None;
+            self.d2d_device.ClearResources(0);
+            if let Ok(ctx) = self.d3d_device.GetImmediateContext() {
+                ctx.ClearState();
+                ctx.Flush();
+            }
+            if let Ok(dxgi3) = self.d3d_device.cast::<IDXGIDevice3>() {
+                dxgi3.Trim();
+            }
+        }
     }
 }
