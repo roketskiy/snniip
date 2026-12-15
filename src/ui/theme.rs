@@ -79,7 +79,6 @@ pub struct MacTheme {
     pub handle_stroke: Color,
     pub shadow_contact: Color,
     pub shadow_ambient: Color,
-    pub confirm_bottom: Color,
 }
 
 impl MacTheme {
@@ -106,7 +105,6 @@ impl MacTheme {
                 handle_stroke: Color::rgba8(0, 122, 255, 0.95),
                 shadow_contact: Color::rgba8(10, 14, 24, 0.16),
                 shadow_ambient: Color::rgba8(10, 14, 24, 0.14),
-                confirm_bottom: Color::rgba8(36, 174, 72, 1.0),
             },
             ThemeMode::Dark => Self {
                 accent: Color::rgba8(10, 132, 255, 1.0),
@@ -127,7 +125,6 @@ impl MacTheme {
                 handle_stroke: Color::rgba8(10, 132, 255, 0.98),
                 shadow_contact: Color::rgba8(0, 0, 0, 0.28),
                 shadow_ambient: Color::rgba8(0, 0, 0, 0.24),
-                confirm_bottom: Color::rgba8(32, 176, 74, 1.0),
             },
         }
     }

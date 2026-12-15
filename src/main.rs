@@ -175,12 +175,23 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         color: ui::theme::ANNOTATION_PALETTE[4],
         stroke_width: 4.0,
     });
+    let mut mosaic_cells = Vec::new();
+    ui::annotation::stamp_mosaic_segment(
+        &sample_frame,
+        &mut mosaic_cells,
+        8.0,
+        12.0,
+        sel_x + 36.0,
+        sel_y + 18.0,
+        sel_x + 170.0,
+        sel_y + 18.0,
+    );
     annotations.push(ui::annotation::Annotation::Mosaic {
-        x0: sel_x + 390.0,
-        y0: sel_y + 66.0,
-        x1: sel_x + 510.0,
-        y1: sel_y + 122.0,
-        block_size: 12.0,
+        cell_size: 8.0,
+        brush_radius: 12.0,
+        last_x: sel_x + 170.0,
+        last_y: sel_y + 18.0,
+        cells: mosaic_cells,
     });
     annotations.push(ui::annotation::Annotation::Step {
         x: sel_x + 48.0,

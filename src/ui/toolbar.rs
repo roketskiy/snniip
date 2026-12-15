@@ -103,12 +103,12 @@ impl ToolbarLayout {
         active_tool: Option<AnnotationTool>,
     ) -> Self {
         let s = scale.max(1.0);
-        let pad_x = 10.0 * s;
-        let pad_y = 6.0 * s;
-        let btn_w = 34.0 * s;
-        let btn_h = 32.0 * s;
-        let gap = 4.0 * s;
-        let div_gap = 12.0 * s;
+        let pad_x = 7.0 * s;
+        let pad_y = 4.5 * s;
+        let btn_w = 27.0 * s;
+        let btn_h = 26.0 * s;
+        let gap = 2.5 * s;
+        let div_gap = 9.0 * s;
         let bar_h = btn_h + pad_y * 2.0;
 
         let mut content_w = pad_x * 2.0;
@@ -124,18 +124,18 @@ impl ToolbarLayout {
         let bar_x = desired_x.clamp(margin, (screen_w - content_w - margin).max(margin));
 
         let show_props = active_tool.is_some();
-        let prop_h = 36.0 * s;
-        let prop_gap = 8.0 * s;
+        let prop_h = 28.0 * s;
+        let prop_gap = 6.0 * s;
         let total_needed_below = bar_h + if show_props { prop_gap + prop_h } else { 0.0 };
 
-        let below_y = sel_y + sel_h + 10.0 * s;
-        let above_y = sel_y - total_needed_below - 10.0 * s;
+        let below_y = sel_y + sel_h + 8.0 * s;
+        let above_y = sel_y - total_needed_below - 8.0 * s;
         let bar_y = if below_y + total_needed_below + margin <= screen_h {
             below_y
         } else if above_y >= margin {
             above_y
         } else {
-            (sel_y + sel_h - total_needed_below - 12.0 * s)
+            (sel_y + sel_h - total_needed_below - 10.0 * s)
                 .clamp(margin, screen_h - total_needed_below - margin)
         };
 
@@ -158,30 +158,30 @@ impl ToolbarLayout {
         }
 
         let prop_bar = if show_props {
-            let prop_w = 276.0 * s;
+            let prop_w = 222.0 * s;
             let prop_x = (bar_x + (content_w - prop_w) * 0.5)
                 .clamp(margin, (screen_w - prop_w - margin).max(margin));
             let prop_y = bar_y + bar_h + prop_gap;
-            let wt_w = 26.0 * s;
-            let wt_h = 24.0 * s;
+            let wt_w = 22.0 * s;
+            let wt_h = 20.0 * s;
             let wt_y = prop_y + (prop_h - wt_h) * 0.5;
-            let mut wx = prop_x + 10.0 * s;
+            let mut wx = prop_x + 8.0 * s;
             let weights = [
                 (StrokeWeight::Thin, wx, wt_y, wt_w, wt_h),
                 {
-                    wx += wt_w + 4.0 * s;
+                    wx += wt_w + 3.0 * s;
                     (StrokeWeight::Medium, wx, wt_y, wt_w, wt_h)
                 },
                 {
-                    wx += wt_w + 4.0 * s;
+                    wx += wt_w + 3.0 * s;
                     (StrokeWeight::Thick, wx, wt_y, wt_w, wt_h)
                 },
             ];
 
-            let swatch_r = 9.0 * s;
+            let swatch_r = 6.6 * s;
             let swatch_cy = prop_y + prop_h * 0.5;
-            let swatch_start_x = prop_x + 114.0 * s;
-            let swatch_step = 26.0 * s;
+            let swatch_start_x = prop_x + 94.0 * s;
+            let swatch_step = 21.5 * s;
             let mut swatches = [(0, 0.0, 0.0, 0.0); 6];
             for (i, slot) in swatches.iter_mut().enumerate() {
                 let _ = ANNOTATION_PALETTE[i];
@@ -198,7 +198,7 @@ impl ToolbarLayout {
                 y: prop_y,
                 w: prop_w,
                 h: prop_h,
-                radius: 11.0 * s,
+                radius: 9.0 * s,
                 weights,
                 swatches,
             })
@@ -211,7 +211,7 @@ impl ToolbarLayout {
             bar_y,
             bar_w: content_w,
             bar_h,
-            bar_radius: 13.0 * s,
+            bar_radius: 10.5 * s,
             buttons,
             prop_bar,
         }
@@ -319,7 +319,7 @@ pub const fn button_tooltip(id: ToolbarButtonId) -> &'static str {
         ToolbarButtonId::Pin => "贴图置顶 (Ctrl+T)",
         ToolbarButtonId::Save => "另存为 (Ctrl+S)",
         ToolbarButtonId::Cancel => "取消 (Esc)",
-        ToolbarButtonId::CopyConfirm => "复制 (Enter)",
+        ToolbarButtonId::CopyConfirm => "复制到剪贴板 (Enter)",
     }
 }
 

@@ -69,6 +69,8 @@ use super::annotation::Annotation;
 use super::annotation::AnnotationStore;
 use super::annotation::AnnotationTool;
 use super::annotation::PointF;
+use super::annotation::mosaic_brush_params;
+use super::annotation::stamp_mosaic_segment;
 use super::d2d_renderer::D2dRenderer;
 use super::d2d_renderer::OverlayRenderState;
 use super::loupe::format_hex_bgra;
@@ -816,10 +818,29 @@ unsafe fn handle_editing_mousemove(hwnd: HWND, state: &mut OverlayState, cx: f32
                     match draft {
                         Annotation::Rect { x1, y1, .. }
                         | Annotation::Ellipse { x1, y1, .. }
-                        | Annotation::Arrow { x1, y1, .. }
-                        | Annotation::Mosaic { x1, y1, .. } => {
+                        | Annotation::Arrow { x1, y1, .. } => {
                             *x1 = cx;
                             *y1 = cy;
+                        }
+                        Annotation::Mosaic {
+                            cell_size,
+                            brush_radius,
+                            last_x,
+                            last_y,
+                            cells,
+                        } => {
+                            stamp_mosaic_segment(
+                                &state.frame,
+                                cells,
+                                *cell_size,
+                                *brush_radius,
+                                *last_x,
+                                *last_y,
+                                cx,
+                                cy,
+                            );
+                            *last_x = cx;
+                            *last_y = cy;
                         }
                         Annotation::Pen { points, .. } => {
                             if let Some(last) = points.last() {
@@ -886,7 +907,7 @@ unsafe fn handle_editing_mousemove(hwnd: HWND, state: &mut OverlayState, cx: f32
         }
     }
 
-    if changed {
+    if changed || state.annotations.active_tool == Some(AnnotationTool::Mosaic) {
         state.request_repaint(hwnd);
     }
 }
@@ -990,13 +1011,28 @@ unsafe fn handle_editing_lbuttondown(hwnd: HWND, state: &mut OverlayState, cx: f
                         color,
                         stroke_width: sw,
                     },
-                    AnnotationTool::Mosaic => Annotation::Mosaic {
-                        x0: cx,
-                        y0: cy,
-                        x1: cx,
-                        y1: cy,
-                        block_size: 8.0 + sw * 2.0,
-                    },
+                    AnnotationTool::Mosaic => {
+                        let (cell_size, brush_radius) =
+                            mosaic_brush_params(state.annotations.weight, state.scale);
+                        let mut cells = Vec::new();
+                        stamp_mosaic_segment(
+                            &state.frame,
+                            &mut cells,
+                            cell_size,
+                            brush_radius,
+                            cx,
+                            cy,
+                            cx,
+                            cy,
+                        );
+                        Annotation::Mosaic {
+                            cell_size,
+                            brush_radius,
+                            last_x: cx,
+                            last_y: cy,
+                            cells,
+                        }
+                    }
                     AnnotationTool::Step | AnnotationTool::Text => unreachable!(),
                 });
                 // SAFETY: Captures mouse during annotation drag.

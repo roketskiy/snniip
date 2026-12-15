@@ -92,7 +92,9 @@ use windows_numerics::Vector2;
 
 use super::annotation::Annotation;
 use super::annotation::AnnotationStore;
+use super::annotation::AnnotationTool;
 use super::annotation::StrokeWeight;
+use super::annotation::mosaic_brush_params;
 use super::loupe::LoupeLayout;
 use super::loupe::format_hex_bgra;
 use super::theme::ANNOTATION_PALETTE;
@@ -344,7 +346,7 @@ impl D2dRenderer {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
-                    11.5,
+                    11.0,
                     w!("zh-CN"),
                 )
                 .map_err(|err| format!("CreateTextFormat(tooltip) failed: {err}"))?;
@@ -748,6 +750,31 @@ impl D2dRenderer {
                 }
 
                 self.draw_dimension_badge(state);
+
+                if state.show_toolbar
+                    && state.annotations.active_tool == Some(AnnotationTool::Mosaic)
+                    && state.cursor_local_x >= state.sel_x
+                    && state.cursor_local_x <= state.sel_x + state.sel_w
+                    && state.cursor_local_y >= state.sel_y
+                    && state.cursor_local_y <= state.sel_y + state.sel_h
+                {
+                    let (_, brush_r) =
+                        mosaic_brush_params(state.annotations.weight, state.scale.max(1.0));
+                    let ring = D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: state.cursor_local_x,
+                            Y: state.cursor_local_y,
+                        },
+                        radiusX: brush_r,
+                        radiusY: brush_r,
+                    };
+                    self.set_brush(Color::rgba8(0, 0, 0, 0.45));
+                    self.d2d_context
+                        .DrawEllipse(&ring, &self.solid_brush, 2.2, None);
+                    self.set_brush(Color::rgba8(255, 255, 255, 0.92));
+                    self.d2d_context
+                        .DrawEllipse(&ring, &self.solid_brush, 1.2, None);
+                }
             }
 
             if state.show_loupe {
@@ -982,8 +1009,8 @@ impl D2dRenderer {
                         right: btn.x + btn.w,
                         bottom: by + btn.h + press_offset,
                     },
-                    radiusX: 8.5 * s,
-                    radiusY: 8.5 * s,
+                    radiusX: 7.0 * s,
+                    radiusY: 7.0 * s,
                 };
 
                 let mut icon_color = state.theme.icon_primary;
@@ -995,14 +1022,14 @@ impl D2dRenderer {
 
                 if btn.id == ToolbarButtonId::CopyConfirm {
                     let fill_c = if is_hovered {
-                        Color::rgba8(64, 212, 102, 1.0)
+                        Color::rgba8(26, 146, 255, 1.0)
                     } else {
-                        state.theme.confirm_bottom
+                        state.theme.btn_active_top
                     };
                     self.set_brush_alpha(fill_c, alpha);
                     self.d2d_context
                         .FillRoundedRectangle(&btn_rr, &self.solid_brush);
-                    self.set_brush_alpha(Color::rgba8(255, 255, 255, 0.32), alpha);
+                    self.set_brush_alpha(Color::rgba8(255, 255, 255, 0.28), alpha);
                     self.d2d_context
                         .DrawRoundedRectangle(&btn_rr, &self.solid_brush, 1.0, None);
                     icon_color = Color::rgba8(255, 255, 255, 1.0);
@@ -1025,21 +1052,21 @@ impl D2dRenderer {
                     btn.id,
                     btn.x + btn.w * 0.5,
                     by + btn.h * 0.5 + press_offset,
-                    8.0 * s,
+                    6.4 * s,
                     s,
                 );
 
                 if btn.is_divider_after {
-                    let dx = btn.x + btn.w + 6.0 * s;
+                    let dx = btn.x + btn.w + 4.5 * s;
                     self.set_brush_alpha(state.theme.divider, alpha);
                     self.d2d_context.DrawLine(
                         Vector2 {
                             X: dx,
-                            Y: by + 6.0 * s,
+                            Y: by + 5.0 * s,
                         },
                         Vector2 {
                             X: dx,
-                            Y: by + btn.h - 6.0 * s,
+                            Y: by + btn.h - 5.0 * s,
                         },
                         &self.solid_brush,
                         1.0,
@@ -1085,9 +1112,9 @@ impl D2dRenderer {
                     }
 
                     let dot_r = match weight {
-                        StrokeWeight::Thin => 2.2 * s,
-                        StrokeWeight::Medium => 3.6 * s,
-                        StrokeWeight::Thick => 5.2 * s,
+                        StrokeWeight::Thin => 1.8 * s,
+                        StrokeWeight::Medium => 3.0 * s,
+                        StrokeWeight::Thick => 4.2 * s,
                     };
                     let dot_color = if is_active {
                         Color::rgba8(255, 255, 255, 1.0)
@@ -1106,16 +1133,16 @@ impl D2dRenderer {
                     self.d2d_context.FillEllipse(&dot, &self.solid_brush);
                 }
 
-                let div_x = prop.x + 98.0 * s;
+                let div_x = prop.x + 81.0 * s;
                 self.set_brush_alpha(state.theme.divider, alpha);
                 self.d2d_context.DrawLine(
                     Vector2 {
                         X: div_x,
-                        Y: prop.y + dy + 8.0 * s,
+                        Y: prop.y + dy + 6.0 * s,
                     },
                     Vector2 {
                         X: div_x,
-                        Y: prop.y + dy + prop.h - 8.0 * s,
+                        Y: prop.y + dy + prop.h - 6.0 * s,
                     },
                     &self.solid_brush,
                     1.0,
@@ -1135,8 +1162,8 @@ impl D2dRenderer {
                         self.set_brush_alpha(state.theme.handle_fill, alpha);
                         let ring = D2D1_ELLIPSE {
                             point: Vector2 { X: cx, Y: cy + dy },
-                            radiusX: r + 2.5 * s,
-                            radiusY: r + 2.5 * s,
+                            radiusX: r + 2.0 * s,
+                            radiusY: r + 2.0 * s,
                         };
                         self.d2d_context
                             .DrawEllipse(&ring, &self.solid_brush, 1.8 * s, None);
@@ -1168,17 +1195,17 @@ impl D2dRenderer {
         for ch in text.chars() {
             text_w += if ch.is_ascii() { 6.6 } else { 12.0 };
         }
-        let tip_w = (text_w + 18.0) * scale;
-        let tip_h = 24.0 * scale;
+        let tip_w = (text_w + 16.0) * scale;
+        let tip_h = 22.0 * scale;
         let margin = 8.0 * scale;
 
         let cx = anchor_x + anchor_w * 0.5;
         let tx = (cx - tip_w * 0.5).clamp(margin, (self.width as f32 - tip_w - margin).max(margin));
-        let above_y = anchor_y - tip_h - 8.0 * scale;
+        let above_y = anchor_y - tip_h - 6.0 * scale;
         let ty = if above_y >= margin {
             above_y
         } else {
-            (anchor_y + anchor_h + 8.0 * scale).min(self.height as f32 - tip_h - margin)
+            (anchor_y + anchor_h + 6.0 * scale).min(self.height as f32 - tip_h - margin)
         };
 
         let sh_rr = D2D1_ROUNDED_RECT {
@@ -1228,7 +1255,7 @@ impl D2dRenderer {
     }
 
     unsafe fn draw_toolbar_icon(&self, id: ToolbarButtonId, cx: f32, cy: f32, r: f32, scale: f32) {
-        let lw = 1.8 * scale;
+        let lw = 1.5 * scale;
         let brush = &self.solid_brush;
         // SAFETY: Called within active `BeginDraw`/`EndDraw`.
         unsafe {
@@ -1594,30 +1621,47 @@ impl D2dRenderer {
                     );
                 }
                 ToolbarButtonId::CopyConfirm => {
+                    // Standard overlapping two-sheet copy icon.
+                    let back_l = cx - r * 0.72;
+                    let back_t = cy - r * 0.78;
+                    let back_r = cx + r * 0.28;
+                    let back_b = cy + r * 0.34;
+                    let front_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: cx - r * 0.28,
+                            top: cy - r * 0.34,
+                            right: cx + r * 0.72,
+                            bottom: cy + r * 0.78,
+                        },
+                        radiusX: 1.5 * scale,
+                        radiusY: 1.5 * scale,
+                    };
+                    self.d2d_context
+                        .DrawRoundedRectangle(&front_rr, brush, lw, None);
                     self.d2d_context.DrawLine(
                         Vector2 {
-                            X: cx - r * 0.68,
-                            Y: cy + r * 0.05,
+                            X: back_l,
+                            Y: back_b - r * 0.25,
                         },
                         Vector2 {
-                            X: cx - r * 0.15,
-                            Y: cy + r * 0.58,
+                            X: back_l,
+                            Y: back_t,
                         },
                         brush,
-                        lw * 1.2,
+                        lw,
                         &self.stroke_round,
                     );
                     self.d2d_context.DrawLine(
                         Vector2 {
-                            X: cx - r * 0.15,
-                            Y: cy + r * 0.58,
+                            X: back_l,
+                            Y: back_t,
                         },
                         Vector2 {
-                            X: cx + r * 0.72,
-                            Y: cy - r * 0.5,
+                            X: back_r,
+                            Y: back_t,
                         },
                         brush,
-                        lw * 1.2,
+                        lw,
                         &self.stroke_round,
                     );
                 }
@@ -1745,7 +1789,7 @@ impl D2dRenderer {
 
     unsafe fn draw_annotation(
         &self,
-        frame: &CapturedFrame,
+        _frame: &CapturedFrame,
         item: &Annotation,
     ) -> Result<(), String> {
         // SAFETY: Called within active `BeginDraw`/`EndDraw`, reusing `self.solid_brush`.
@@ -1878,38 +1922,20 @@ impl D2dRenderer {
                     }
                 }
                 Annotation::Mosaic {
-                    x0,
-                    y0,
-                    x1,
-                    y1,
-                    block_size,
+                    cell_size, cells, ..
                 } => {
-                    let left = x0.min(*x1).max(0.0);
-                    let top = y0.min(*y1).max(0.0);
-                    let right = x0.max(*x1).min(self.width as f32);
-                    let bottom = y0.max(*y1).min(self.height as f32);
-                    let step = block_size.max(8.0);
-                    let mut py = top;
-                    while py < bottom {
-                        let cell_b = (py + step).min(bottom);
-                        let mut px = left;
-                        while px < right {
-                            let cell_r = (px + step).min(right);
-                            let sx = frame.bounds.x + ((px + cell_r) * 0.5) as i32;
-                            let sy = frame.bounds.y + ((py + cell_b) * 0.5) as i32;
-                            let bgra = frame.sample_bgra(sx, sy);
-                            self.set_brush(Color::rgba8(bgra[2], bgra[1], bgra[0], 1.0));
-                            let cell_rect = D2D_RECT_F {
-                                left: px,
-                                top: py,
-                                right: cell_r,
-                                bottom: cell_b,
-                            };
-                            self.d2d_context
-                                .FillRectangle(&cell_rect, &self.solid_brush);
-                            px += step;
-                        }
-                        py += step;
+                    for cell in cells {
+                        self.set_brush(Color::rgba8(cell.r, cell.g, cell.b, 1.0));
+                        let left = cell.col as f32 * *cell_size;
+                        let top = cell.row as f32 * *cell_size;
+                        let cell_rect = D2D_RECT_F {
+                            left,
+                            top,
+                            right: left + *cell_size,
+                            bottom: top + *cell_size,
+                        };
+                        self.d2d_context
+                            .FillRectangle(&cell_rect, &self.solid_brush);
                     }
                 }
                 Annotation::Step {
