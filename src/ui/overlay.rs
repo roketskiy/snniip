@@ -114,6 +114,7 @@ use crate::capture::save_bgra_png;
 use crate::config::AppConfig;
 use crate::win32::copy_bgra_image;
 use crate::win32::copy_unicode_text;
+use crate::win32::dpi::MonitorLayout;
 use crate::win32::dpi::window_dpi_scale;
 use crate::win32::save_png_dialog;
 
@@ -438,6 +439,7 @@ struct OverlayState {
     app_hwnd: HWND,
     config: AppConfig,
     frame: CapturedFrame,
+    monitors: MonitorLayout,
     windows: Vec<DetectedWindow>,
     renderer: Option<D2dRenderer>,
     gpu_prewarm: Option<GpuPrewarmHandle>,
@@ -472,7 +474,8 @@ pub fn open_capture_overlay(
     frame: CapturedFrame,
     windows: Vec<DetectedWindow>,
 ) -> Result<HWND, String> {
-    open_overlay_internal(app_hwnd, config, frame, windows, None)
+    let monitors = MonitorLayout::for_frame(frame.bounds);
+    open_overlay_internal(app_hwnd, config, frame, windows, monitors, None)
 }
 
 /// Launches the overlay instantly using GDI first-frame presentation while GPU initializes in parallel.
@@ -481,9 +484,17 @@ pub fn open_capture_overlay_progressive(
     config: AppConfig,
     frame: CapturedFrame,
     windows: Vec<DetectedWindow>,
+    monitors: MonitorLayout,
     gpu_prewarm: GpuPrewarmHandle,
 ) -> Result<HWND, String> {
-    open_overlay_internal(app_hwnd, config, frame, windows, Some(gpu_prewarm))
+    open_overlay_internal(
+        app_hwnd,
+        config,
+        frame,
+        windows,
+        monitors,
+        Some(gpu_prewarm),
+    )
 }
 
 fn open_overlay_internal(
@@ -491,6 +502,7 @@ fn open_overlay_internal(
     config: AppConfig,
     frame: CapturedFrame,
     windows: Vec<DetectedWindow>,
+    monitors: MonitorLayout,
     gpu_prewarm: Option<GpuPrewarmHandle>,
 ) -> Result<HWND, String> {
     register_overlay_class()?;
@@ -555,6 +567,7 @@ fn open_overlay_internal(
             app_hwnd,
             config,
             frame,
+            monitors,
             windows,
             renderer,
             gpu_prewarm,
@@ -661,8 +674,7 @@ impl OverlayState {
             self.sel_spring.y.value,
             self.sel_spring.w.value,
             self.sel_spring.h.value,
-            self.frame.bounds.width as f32,
-            self.frame.bounds.height as f32,
+            &self.monitors,
             self.scale,
             self.annotations.active_tool,
         ))
@@ -691,6 +703,7 @@ impl OverlayState {
                 .as_ref()
                 .map(|(x, y, s)| (*x, *y, s.as_str()));
             let state = OverlayRenderState {
+                monitors: &self.monitors,
                 theme: self.theme,
                 scrim_alpha: self.scrim_alpha.value,
                 toolbar_alpha: self.toolbar_alpha.value,

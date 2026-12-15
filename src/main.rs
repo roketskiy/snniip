@@ -263,18 +263,19 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         font_size: 18.0,
     });
 
+    let monitors = win32::dpi::MonitorLayout::for_frame(bounds);
     let layout_light = ui::toolbar::ToolbarLayout::compute(
         sel_x,
         sel_y,
         sel_w,
         sel_h,
-        bounds.width as f32,
-        bounds.height as f32,
+        &monitors,
         1.0,
         annotations.active_tool,
     );
 
     let light_state = ui::d2d_renderer::OverlayRenderState {
+        monitors: &monitors,
         theme: ui::theme::MacTheme::for_mode(config::ThemeMode::Light),
         scrim_alpha: 1.0,
         toolbar_alpha: 1.0,
@@ -686,8 +687,7 @@ fn verify_interactive_overlay(
         sel_y,
         sel_w,
         sel_h,
-        bounds.width as f32,
-        bounds.height as f32,
+        &win32::dpi::MonitorLayout::for_frame(bounds),
         scale,
         Some(ui::annotation::AnnotationTool::Rect),
     );

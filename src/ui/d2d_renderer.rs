@@ -102,9 +102,12 @@ use super::toolbar::button_to_tool;
 use crate::capture::CapturedFrame;
 use crate::capture::RectI;
 use crate::capture::apply_rounded_mask_bgra;
+use crate::win32::ScreenBounds;
+use crate::win32::dpi::MonitorLayout;
 
 /// Data required to render one overlay frame.
 pub struct OverlayRenderState<'a> {
+    pub monitors: &'a MonitorLayout,
     pub theme: MacTheme,
     pub scrim_alpha: f32,
     pub toolbar_alpha: f32,
@@ -915,14 +918,35 @@ impl D2dRenderer {
         let badge_w = (text.len() as f32 * 7.6 + 22.0) * s;
         let badge_h = 26.0 * s;
         let margin = 10.0 * s;
-        let bx = state
-            .sel_x
-            .clamp(margin, (self.width as f32 - badge_w - margin).max(margin));
-        let by = if state.sel_y - badge_h - 8.0 * s >= margin {
-            state.sel_y - badge_h - 8.0 * s
-        } else {
-            (state.sel_y + 8.0 * s).min(self.height as f32 - badge_h - margin)
-        };
+        let screen = state
+            .monitors
+            .screen_for(state.sel_x, state.sel_y, state.sel_w, state.sel_h);
+        let left = screen.x as f32 + margin;
+        let top = screen.y as f32 + margin;
+        let right = (screen.x + screen.width) as f32 - margin;
+        let bottom = (screen.y + screen.height) as f32 - margin;
+        let bx = state.sel_x.clamp(left, (right - badge_w).max(left));
+        let gap = 8.0 * s;
+        let mut above = state.sel_y - badge_h - gap;
+        let mut inside = state.sel_y + gap;
+        if state.show_toolbar
+            && let Some(layout) = state.toolbar_layout
+        {
+            // Leave both toolbar rows clear when the controls flip above the selection.
+            let bar_bottom = layout
+                .prop_bar
+                .as_ref()
+                .map_or(layout.bar_y + layout.bar_h, |p| p.y + p.h);
+            if bx < layout.bar_x + layout.bar_w && bx + badge_w > layout.bar_x {
+                if above + badge_h > layout.bar_y && above < bar_bottom {
+                    above = layout.bar_y - badge_h - gap;
+                }
+                if inside + badge_h > layout.bar_y && inside < bar_bottom {
+                    inside = bar_bottom + gap;
+                }
+            }
+        }
+        let by = if above >= top { above } else { inside }.clamp(top, (bottom - badge_h).max(top));
 
         let rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
@@ -1041,7 +1065,7 @@ impl D2dRenderer {
     }
 
     unsafe fn draw_toolbar(&self, state: &OverlayRenderState<'_>, layout: &ToolbarLayout) {
-        let s = state.scale.max(1.0);
+        let s = layout.scale;
         let dy = state.toolbar_y_offset;
         let alpha = state.toolbar_alpha.clamp(0.0, 1.0);
 
@@ -1238,7 +1262,17 @@ impl D2dRenderer {
             if let Some((tip_text, ax, ay, aw, ah)) =
                 layout.hovered_tooltip(state.toolbar_interaction)
             {
-                self.draw_tooltip(state.theme, tip_text, ax, ay + dy, aw, ah, alpha, s);
+                self.draw_tooltip(
+                    state.theme,
+                    tip_text,
+                    ax,
+                    ay + dy,
+                    aw,
+                    ah,
+                    alpha,
+                    s,
+                    layout.screen,
+                );
             }
         }
     }
@@ -1254,6 +1288,7 @@ impl D2dRenderer {
         anchor_h: f32,
         alpha: f32,
         scale: f32,
+        screen: ScreenBounds,
     ) {
         let mut text_w = 0.0_f32;
         for ch in text.chars() {
@@ -1263,13 +1298,17 @@ impl D2dRenderer {
         let tip_h = 22.0 * scale;
         let margin = 8.0 * scale;
 
+        let left = screen.x as f32 + margin;
+        let top = screen.y as f32 + margin;
+        let right = (screen.x + screen.width) as f32 - margin;
+        let bottom = (screen.y + screen.height) as f32 - margin;
         let cx = anchor_x + anchor_w * 0.5;
-        let tx = (cx - tip_w * 0.5).clamp(margin, (self.width as f32 - tip_w - margin).max(margin));
+        let tx = (cx - tip_w * 0.5).clamp(left, (right - tip_w).max(left));
         let above_y = anchor_y - tip_h - 6.0 * scale;
-        let ty = if above_y >= margin {
+        let ty = if above_y >= top {
             above_y
         } else {
-            (anchor_y + anchor_h + 6.0 * scale).min(self.height as f32 - tip_h - margin)
+            (anchor_y + anchor_h + 6.0 * scale).min(bottom - tip_h)
         };
 
         let sh_rr = D2D1_ROUNDED_RECT {
@@ -1738,14 +1777,13 @@ impl D2dRenderer {
         frame: &CapturedFrame,
         state: &OverlayRenderState<'_>,
     ) -> Result<(), String> {
-        let s = state.scale.max(1.0);
         let loupe = LoupeLayout::compute(
             state.cursor_local_x,
             state.cursor_local_y,
-            self.width as f32,
-            self.height as f32,
-            s,
+            state.monitors,
+            state.scale,
         );
+        let s = loupe.scale;
 
         // SAFETY: Called within active `BeginDraw`/`EndDraw`.
         unsafe {

@@ -64,6 +64,7 @@ use crate::ui::toast::show_capture_toast_with_notify;
 use crate::win32::HotkeyGuard;
 use crate::win32::TrayCommand;
 use crate::win32::TrayIcon;
+use crate::win32::dpi::MonitorLayout;
 use crate::win32::hotkey_guard::CAPTURE_HOTKEY_ID;
 use crate::win32::set_auto_start;
 use crate::win32::single_instance::APP_HOST_CLASS;
@@ -487,6 +488,7 @@ pub fn run_capture_worker() -> Result<(), String> {
     let gpu_prewarm = spawn_gpu_prewarm();
     let config = AppConfig::load();
     let bounds = virtual_screen_bounds();
+    let monitors = MonitorLayout::for_frame(bounds);
     let windows = detect_windows();
     let frame = capture_virtual_screen(bounds)?;
 
@@ -499,7 +501,7 @@ pub fn run_capture_worker() -> Result<(), String> {
     }
 
     if let Err(err) =
-        open_capture_overlay_progressive(worker_hwnd, config, frame, windows, gpu_prewarm)
+        open_capture_overlay_progressive(worker_hwnd, config, frame, windows, monitors, gpu_prewarm)
     {
         // SAFETY: Cleans up `worker_hwnd` on startup failure.
         unsafe {

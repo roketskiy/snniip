@@ -3,6 +3,8 @@
 use super::annotation::AnnotationTool;
 use super::annotation::StrokeWeight;
 use super::theme::ANNOTATION_PALETTE;
+use crate::win32::ScreenBounds;
+use crate::win32::dpi::MonitorLayout;
 
 /// Action identifier for each toolbar button.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +45,8 @@ pub struct ToolbarButtonRect {
 /// Layout result for the primary toolbar and optional secondary property bar.
 #[derive(Clone, Debug)]
 pub struct ToolbarLayout {
+    pub screen: ScreenBounds,
+    pub scale: f32,
     pub bar_x: f32,
     pub bar_y: f32,
     pub bar_w: f32,
@@ -89,54 +93,69 @@ const ORDERED_BUTTONS: [(ToolbarButtonId, bool); 13] = [
 ];
 
 impl ToolbarLayout {
-    /// Computes responsive floating toolbar bounds anchored cleanly around `sel` within `(screen_w, screen_h)`.
+    /// Anchors both rows on the monitor containing most of the selection.
     #[must_use]
-    #[allow(clippy::too_many_arguments)]
     pub fn compute(
         sel_x: f32,
         sel_y: f32,
         sel_w: f32,
         sel_h: f32,
-        screen_w: f32,
-        screen_h: f32,
+        monitors: &MonitorLayout,
         scale: f32,
         active_tool: Option<AnnotationTool>,
     ) -> Self {
-        let s = scale.max(1.0);
-        let pad_x = 7.0 * s;
-        let pad_y = 4.5 * s;
-        let btn_w = 27.0 * s;
-        let btn_h = 26.0 * s;
-        let gap = 2.5 * s;
-        let div_gap = 9.0 * s;
-        let bar_h = btn_h + pad_y * 2.0;
+        let screen = monitors.screen_for(sel_x, sel_y, sel_w, sel_h);
+        let left = screen.x as f32;
+        let top = screen.y as f32;
+        let right = left + screen.width as f32;
+        let bottom = top + screen.height as f32;
 
-        let mut content_w = pad_x * 2.0;
-        for (idx, (_, has_div)) in ORDERED_BUTTONS.iter().enumerate() {
-            content_w += btn_w;
-            if idx + 1 < ORDERED_BUTTONS.len() {
-                content_w += if *has_div { div_gap } else { gap };
-            }
+        // Fit the complete row on narrow portrait screens even at high desktop scale.
+        let pad_x = 7.0;
+        let btn_w = 27.0;
+        let btn_h = 26.0;
+        let pad_y = 4.5;
+        let bar_h = btn_h + 2.0 * pad_y;
+        let prop_h = 28.0;
+        let prop_gap = 6.0;
+        let gap = 2.5;
+        let div_gap = 9.0;
+        let margin = 12.0;
+        let mut content_w = pad_x * 2.0 + btn_w * ORDERED_BUTTONS.len() as f32;
+        for &(_, divider) in &ORDERED_BUTTONS[..ORDERED_BUTTONS.len() - 1] {
+            content_w += if divider { div_gap } else { gap };
         }
-
-        let margin = 12.0 * s;
+        let s = scale
+            .max(1.0)
+            .min(screen.width as f32 / (content_w + 2.0 * margin))
+            .min(screen.height as f32 / (bar_h + prop_gap + prop_h + 2.0 * margin));
+        let content_w = content_w * s;
+        let margin = margin * s;
+        let pad_x = pad_x * s;
+        let pad_y = pad_y * s;
+        let btn_w = btn_w * s;
+        let btn_h = btn_h * s;
+        let bar_h = bar_h * s;
         let desired_x = sel_x + (sel_w - content_w) * 0.5;
-        let bar_x = desired_x.clamp(margin, (screen_w - content_w - margin).max(margin));
+        let bar_x = desired_x.clamp(
+            left + margin,
+            (right - content_w - margin).max(left + margin),
+        );
 
         let show_props = active_tool.is_some();
-        let prop_h = 28.0 * s;
-        let prop_gap = 6.0 * s;
-        let total_needed_below = bar_h + if show_props { prop_gap + prop_h } else { 0.0 };
-
+        let prop_h = prop_h * s;
+        let prop_gap = prop_gap * s;
+        let total_h = bar_h + if show_props { prop_gap + prop_h } else { 0.0 };
         let below_y = sel_y + sel_h + 8.0 * s;
-        let above_y = sel_y - total_needed_below - 8.0 * s;
-        let bar_y = if below_y + total_needed_below + margin <= screen_h {
-            below_y
-        } else if above_y >= margin {
-            above_y
+        let above_y = sel_y - total_h - 8.0 * s;
+        let min_y = top + margin;
+        let max_y = (bottom - total_h - margin).max(min_y);
+        let bar_y = if below_y <= max_y {
+            below_y.max(min_y)
+        } else if above_y >= min_y {
+            above_y.min(max_y)
         } else {
-            (sel_y + sel_h - total_needed_below - 10.0 * s)
-                .clamp(margin, (screen_h - total_needed_below - margin).max(margin))
+            (sel_y + sel_h - total_h - 10.0 * s).clamp(min_y, max_y)
         };
 
         let mut buttons = Vec::with_capacity(ORDERED_BUTTONS.len());
@@ -153,14 +172,14 @@ impl ToolbarLayout {
             });
             cursor_x += btn_w;
             if idx + 1 < ORDERED_BUTTONS.len() {
-                cursor_x += if has_div { div_gap } else { gap };
+                cursor_x += if has_div { div_gap * s } else { gap * s };
             }
         }
 
         let prop_bar = if show_props {
             let prop_w = 222.0 * s;
             let prop_x = (bar_x + (content_w - prop_w) * 0.5)
-                .clamp(margin, (screen_w - prop_w - margin).max(margin));
+                .clamp(left + margin, (right - prop_w - margin).max(left + margin));
             let prop_y = bar_y + bar_h + prop_gap;
             let wt_w = 22.0 * s;
             let wt_h = 20.0 * s;
@@ -207,6 +226,8 @@ impl ToolbarLayout {
         };
 
         Self {
+            screen,
+            scale: s,
             bar_x,
             bar_y,
             bar_w: content_w,
