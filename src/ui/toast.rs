@@ -14,21 +14,34 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT;
 use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
 use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES;
+use windows::Win32::Graphics::Direct2D::D2D1_CAP_STYLE_ROUND;
 use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+use windows::Win32::Graphics::Direct2D::D2D1_EXTEND_MODE_CLAMP;
 use windows::Win32::Graphics::Direct2D::D2D1_FACTORY_TYPE_SINGLE_THREADED;
+use windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2;
+use windows::Win32::Graphics::Direct2D::D2D1_LINE_JOIN_ROUND;
+use windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
+use windows::Win32::Graphics::Direct2D::D2D1_STROKE_STYLE_PROPERTIES;
+use windows::Win32::Graphics::Direct2D::D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE;
 use windows::Win32::Graphics::Direct2D::D2D1CreateFactory;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 use windows::Win32::Graphics::Direct2D::ID2D1Factory;
+use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FACTORY_TYPE_SHARED;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_STRETCH_NORMAL;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_STYLE_NORMAL;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_SEMI_BOLD;
+use windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_CENTER;
+use windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP;
 use windows::Win32::Graphics::DirectWrite::DWriteCreateFactory;
 use windows::Win32::Graphics::DirectWrite::IDWriteFactory;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -47,6 +60,7 @@ use windows::Win32::Graphics::Gdi::GetDC;
 use windows::Win32::Graphics::Gdi::ReleaseDC;
 use windows::Win32::Graphics::Gdi::SelectObject;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::CREATESTRUCTW;
 use windows::Win32::UI::WindowsAndMessaging::CreateWindowExW;
@@ -79,6 +93,7 @@ use windows::Win32::UI::WindowsAndMessaging::WS_POPUP;
 use windows::core::HSTRING;
 use windows::core::PCWSTR;
 use windows::core::w;
+use windows_numerics::Vector2;
 
 use super::spring::QpcClock;
 use super::spring::SpringValue;
@@ -146,8 +161,10 @@ pub fn show_capture_toast_with_notify(
         return;
     }
 
-    let card_w = 276_i32;
-    let card_h = 92_i32;
+    // SAFETY: Queries system DPI for crisp toast sizing on high-DPI screens.
+    let scale = (unsafe { GetDpiForSystem() } as f32 / 96.0).max(1.0);
+    let card_w = (304.0 * scale).round() as i32;
+    let card_h = (88.0 * scale).round() as i32;
     let mut work = windows::Win32::Foundation::RECT::default();
     // SAFETY: Queries the primary monitor work area rectangle.
     unsafe {
@@ -158,13 +175,15 @@ pub fn show_capture_toast_with_notify(
             Default::default(),
         );
     }
-    let target_x = (work.right - card_w - 18).max(16);
-    let target_y = (work.bottom - card_h - 18).max(16);
+    let margin = (18.0 * scale).round() as i32;
+    let target_x = (work.right - card_w - margin).max(16);
+    let target_y = (work.bottom - card_h - margin).max(16);
 
     let surface_bgra = match render_toast_card(
         theme_mode,
         card_w as u32,
         card_h as u32,
+        scale,
         thumb_bgra,
         thumb_w,
         thumb_h,
@@ -262,11 +281,34 @@ fn register_toast_class() -> Result<(), String> {
         .clone()
 }
 
+/// Renders an unpremultiplied BGRA toast preview image for deterministic E2E verification.
+pub fn render_toast_preview(
+    mode: ThemeMode,
+    title: &str,
+    subtitle: &str,
+    scale: f32,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let s = scale.max(1.0);
+    let w = (304.0 * s).round() as u32;
+    let h = (88.0 * s).round() as u32;
+    let mut bgra = render_toast_card(mode, w, h, s, &[], 0, 0, title, subtitle)?;
+    for px in bgra.as_chunks_mut::<4>().0.iter_mut() {
+        let a = px[3];
+        if a > 0 && a < 255 {
+            px[0] = ((u16::from(px[0]) * 255) / u16::from(a)).min(255) as u8;
+            px[1] = ((u16::from(px[1]) * 255) / u16::from(a)).min(255) as u8;
+            px[2] = ((u16::from(px[2]) * 255) / u16::from(a)).min(255) as u8;
+        }
+    }
+    Ok((bgra, w, h))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_toast_card(
     mode: ThemeMode,
     w_px: u32,
     h_px: u32,
+    s: f32,
     thumb_bgra: &[u8],
     thumb_w: u32,
     thumb_h: u32,
@@ -314,6 +356,7 @@ fn render_toast_card(
         let rt: ID2D1DCRenderTarget = factory
             .CreateDCRenderTarget(&rt_props)
             .map_err(|e| format!("{e}"))?;
+        rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         let bind_rc = windows::Win32::Foundation::RECT {
             left: 0,
             top: 0,
@@ -331,10 +374,12 @@ fn render_toast_card(
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                13.5,
+                13.5 * s,
                 w!("zh-CN"),
             )
             .map_err(|e| format!("{e}"))?;
+        let _ = fmt_title.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        let _ = fmt_title.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         let fmt_sub = dwrite
             .CreateTextFormat(
                 w!("Microsoft YaHei UI"),
@@ -342,10 +387,12 @@ fn render_toast_card(
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                11.5,
+                11.5 * s,
                 w!("zh-CN"),
             )
             .map_err(|e| format!("{e}"))?;
+        let _ = fmt_sub.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        let _ = fmt_sub.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
         rt.BeginDraw();
         rt.Clear(Some(&D2D1_COLOR_F {
@@ -357,23 +404,23 @@ fn render_toast_card(
 
         let card_rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: 6.0,
-                top: 4.0,
-                right: w_px as f32 - 6.0,
-                bottom: h_px as f32 - 8.0,
+                left: 6.0 * s,
+                top: 4.0 * s,
+                right: w_px as f32 - 6.0 * s,
+                bottom: h_px as f32 - 8.0 * s,
             },
-            radiusX: 14.0,
-            radiusY: 14.0,
+            radiusX: 14.0 * s,
+            radiusY: 14.0 * s,
         };
         let sh_rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: 5.0,
-                top: 6.0,
-                right: w_px as f32 - 5.0,
-                bottom: h_px as f32 - 4.0,
+                left: 5.0 * s,
+                top: 6.0 * s,
+                right: w_px as f32 - 5.0 * s,
+                bottom: h_px as f32 - 4.0 * s,
             },
-            radiusX: 15.0,
-            radiusY: 15.0,
+            radiusX: 15.0 * s,
+            radiusY: 15.0 * s,
         };
         let sh_br = rt
             .CreateSolidColorBrush(&theme.shadow_ambient.to_d2d(), None)
@@ -382,16 +429,16 @@ fn render_toast_card(
 
         let bg_color = match mode {
             ThemeMode::Light => D2D1_COLOR_F {
-                r: 0.96,
-                g: 0.97,
-                b: 0.98,
-                a: 0.96,
+                r: 0.98,
+                g: 0.985,
+                b: 0.995,
+                a: 0.97,
             },
             ThemeMode::Dark => D2D1_COLOR_F {
-                r: 0.14,
-                g: 0.15,
-                b: 0.18,
-                a: 0.96,
+                r: 0.145,
+                g: 0.155,
+                b: 0.185,
+                a: 0.97,
             },
         };
         let bg_br = rt
@@ -402,6 +449,22 @@ fn render_toast_card(
             .map_err(|e| format!("{e}"))?;
         rt.FillRoundedRectangle(&card_rr, &bg_br);
         rt.DrawRoundedRectangle(&card_rr, &border_br, 1.0, None);
+        let hi_br = rt
+            .CreateSolidColorBrush(&theme.glass_inner_highlight.with_alpha(0.35), None)
+            .map_err(|e| format!("{e}"))?;
+        rt.DrawLine(
+            Vector2 {
+                X: card_rr.rect.left + card_rr.radiusX,
+                Y: card_rr.rect.top + 1.0,
+            },
+            Vector2 {
+                X: card_rr.rect.right - card_rr.radiusX,
+                Y: card_rr.rect.top + 1.0,
+            },
+            &hi_br,
+            1.0,
+            None,
+        );
 
         // Premultiplied copy of thumbnail for D2D bitmap.
         if thumb_w > 0
@@ -438,13 +501,13 @@ fn render_toast_card(
                 thumb_w * 4,
                 &bmp_props,
             ) {
-                let box_w = 64.0_f32;
-                let box_h = 56.0_f32;
+                let box_w = 56.0_f32 * s;
+                let box_h = 50.0_f32 * s;
                 let ratio = (box_w / thumb_w as f32).min(box_h / thumb_h as f32);
                 let dw = thumb_w as f32 * ratio;
                 let dh = thumb_h as f32 * ratio;
-                let dx = 18.0 + (box_w - dw) * 0.5;
-                let dy = 14.0 + (box_h - dh) * 0.5;
+                let dx = 18.0 * s + (box_w - dw) * 0.5;
+                let dy = 14.0 * s + (box_h - dh) * 0.5;
                 let dst_rc = D2D_RECT_F {
                     left: dx,
                     top: dy,
@@ -462,36 +525,46 @@ fn render_toast_card(
         } else if let Some((r, g, b)) = parse_hex_color(subtitle) {
             let swatch_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
-                    left: 20.0,
-                    top: 16.0,
-                    right: 78.0,
-                    bottom: 68.0,
+                    left: 20.0 * s,
+                    top: 16.0 * s,
+                    right: 68.0 * s,
+                    bottom: 64.0 * s,
                 },
-                radiusX: 10.0,
-                radiusY: 10.0,
+                radiusX: 11.0 * s,
+                radiusY: 11.0 * s,
             };
             if let Ok(sw_br) = rt.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None) {
                 rt.FillRoundedRectangle(&swatch_rr, &sw_br);
                 rt.DrawRoundedRectangle(&swatch_rr, &border_br, 1.0, None);
             }
+        } else {
+            // Draw Snniip App badge icon for system/startup notifications.
+            let icon_rc = D2D_RECT_F {
+                left: 20.0 * s,
+                top: 17.0 * s,
+                right: 66.0 * s,
+                bottom: 63.0 * s,
+            };
+            draw_toast_app_logo(&rt, &factory, icon_rc, s)?;
         }
 
         let fg = rt
             .CreateSolidColorBrush(&theme.icon_primary.to_d2d(), None)
             .map_err(|e| format!("{e}"))?;
         let muted = rt
-            .CreateSolidColorBrush(&theme.icon_muted.with_alpha(0.85), None)
+            .CreateSolidColorBrush(&theme.icon_muted.with_alpha(0.92), None)
             .map_err(|e| format!("{e}"))?;
         let title_w: Vec<u16> = title.encode_utf16().collect();
         let sub_w: Vec<u16> = subtitle.encode_utf16().collect();
+        let text_left = 80.0 * s;
         rt.DrawText(
             &title_w,
             &fmt_title,
             &D2D_RECT_F {
-                left: 94.0,
-                top: 20.0,
-                right: w_px as f32 - 16.0,
-                bottom: 42.0,
+                left: text_left,
+                top: 17.0 * s,
+                right: w_px as f32 - 14.0 * s,
+                bottom: 40.0 * s,
             },
             &fg,
             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
@@ -501,10 +574,10 @@ fn render_toast_card(
             &sub_w,
             &fmt_sub,
             &D2D_RECT_F {
-                left: 94.0,
-                top: 44.0,
-                right: w_px as f32 - 16.0,
-                bottom: 72.0,
+                left: text_left,
+                top: 41.0 * s,
+                right: w_px as f32 - 14.0 * s,
+                bottom: 63.0 * s,
             },
             &muted,
             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
@@ -683,4 +756,129 @@ fn parse_hex_color(s: &str) -> Option<(f32, f32, f32)> {
         f32::from(g) / 255.0,
         f32::from(b) / 255.0,
     ))
+}
+
+unsafe fn draw_toast_app_logo(
+    rt: &ID2D1DCRenderTarget,
+    factory: &ID2D1Factory,
+    rect: D2D_RECT_F,
+    s: f32,
+) -> Result<(), String> {
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: D2D1_COLOR_F {
+                r: 38.0 / 255.0,
+                g: 152.0 / 255.0,
+                b: 1.0,
+                a: 1.0,
+            },
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: D2D1_COLOR_F {
+                r: 74.0 / 255.0,
+                g: 86.0 / 255.0,
+                b: 232.0 / 255.0,
+                a: 1.0,
+            },
+        },
+    ];
+    // SAFETY: Draws a rounded gradient App icon with crisp white viewfinder corners inside `BeginDraw`.
+    unsafe {
+        let stop_col = ID2D1RenderTarget::CreateGradientStopCollection(
+            rt,
+            &stops,
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        )
+        .map_err(|e| format!("{e}"))?;
+        let grad_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 {
+                X: 0.0,
+                Y: rect.top,
+            },
+            endPoint: Vector2 {
+                X: 0.0,
+                Y: rect.bottom,
+            },
+        };
+        let grad = rt
+            .CreateLinearGradientBrush(&grad_props, None, &stop_col)
+            .map_err(|e| format!("{e}"))?;
+        let rr = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: 11.5 * s,
+            radiusY: 11.5 * s,
+        };
+        rt.FillRoundedRectangle(&rr, &grad);
+
+        let hi = rt
+            .CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.35,
+                },
+                None,
+            )
+            .map_err(|e| format!("{e}"))?;
+        rt.DrawRoundedRectangle(&rr, &hi, 1.0 * s, None);
+
+        let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 4.0,
+            ..Default::default()
+        };
+        let stroke = factory
+            .CreateStrokeStyle(&stroke_props, None)
+            .map_err(|e| format!("{e}"))?;
+        let white = rt
+            .CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.96,
+                },
+                None,
+            )
+            .map_err(|e| format!("{e}"))?;
+
+        let pad = 11.0 * s;
+        let l = rect.left + pad;
+        let t = rect.top + pad;
+        let r = rect.right - pad;
+        let b = rect.bottom - pad;
+        let arm = 6.5 * s;
+
+        let path = factory.CreatePathGeometry().map_err(|e| format!("{e}"))?;
+        let sink = path.Open().map_err(|e| format!("{e}"))?;
+        sink.BeginFigure(Vector2 { X: l, Y: t + arm }, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddLine(Vector2 { X: l, Y: t });
+        sink.AddLine(Vector2 { X: l + arm, Y: t });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+        sink.BeginFigure(Vector2 { X: r - arm, Y: t }, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddLine(Vector2 { X: r, Y: t });
+        sink.AddLine(Vector2 { X: r, Y: t + arm });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+        sink.BeginFigure(Vector2 { X: r, Y: b - arm }, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddLine(Vector2 { X: r, Y: b });
+        sink.AddLine(Vector2 { X: r - arm, Y: b });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+        sink.BeginFigure(Vector2 { X: l + arm, Y: b }, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddLine(Vector2 { X: l, Y: b });
+        sink.AddLine(Vector2 { X: l, Y: b - arm });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.Close().map_err(|e| format!("{e}"))?;
+        rt.DrawGeometry(&path, &white, 2.2 * s, &stroke);
+    }
+    Ok(())
 }

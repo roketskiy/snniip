@@ -126,7 +126,7 @@ pub fn run_app() -> Result<(), String> {
         .map_err(|e| format!("CreateWindowExW(HWND_MESSAGE) failed: {e}"))?;
 
         let mut hotkey_guard = HotkeyGuard::new(hwnd, CAPTURE_HOTKEY_ID);
-        let _ = hotkey_guard.register(config.hotkey);
+        let hk_ok = hotkey_guard.register(config.hotkey).is_ok();
 
         let hk_label = config.hotkey.to_string();
         let tray = TrayIcon::create(hwnd, &hk_label)?;
@@ -145,8 +145,21 @@ pub fn run_app() -> Result<(), String> {
             settings_child: None,
             pin_hwnds: Vec::new(),
         });
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+        let state_ptr = Box::into_raw(state);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
         let _ = SetTimer(Some(hwnd), IDLE_TRIM_TIMER_ID, 800, None);
+
+        if hk_ok {
+            (*state_ptr).spawn_toast_worker(
+                "Snniip 已就绪",
+                &format!("按 {hk_label} 截图 · 右键托盘设置"),
+            );
+        } else {
+            (*state_ptr).spawn_toast_worker(
+                "Snniip 已启动（快捷键冲突）",
+                &format!("{hk_label} 已被占用 · 请在设置中修改"),
+            );
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

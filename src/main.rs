@@ -431,6 +431,18 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     verify_interactive_settings(out_dir, bounds)?;
     verify_interactive_toasts(&exp_bgra, exp_w, exp_h)?;
 
+    let tray_t0 = std::time::Instant::now();
+    for i in 0..20_usize {
+        let _ = ui::tray_menu::render_tray_menu_preview(
+            config::ThemeMode::Light,
+            "Alt+A",
+            true,
+            Some(i % 6),
+            1.25,
+        )?;
+    }
+    let tray_menu_render_avg_ms = tray_t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
+
     let (tm_light, tm_lw, tm_lh) = ui::tray_menu::render_tray_menu_preview(
         config::ThemeMode::Light,
         "Alt+A",
@@ -458,6 +470,31 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         tm_dh,
     )?;
 
+    let (toast_l, toast_lw, toast_lh) = ui::toast::render_toast_preview(
+        config::ThemeMode::Light,
+        "Snniip 已就绪",
+        "按 Alt+A 截图 · 右键托盘设置",
+        1.25,
+    )?;
+    capture::save_bgra_png(
+        &out_dir.join("e2e_toast_startup_light.png"),
+        &toast_l,
+        toast_lw,
+        toast_lh,
+    )?;
+    let (toast_d, toast_dw, toast_dh) = ui::toast::render_toast_preview(
+        config::ThemeMode::Dark,
+        "Snniip 已就绪",
+        "按 Alt+A 截图 · 右键托盘设置",
+        1.25,
+    )?;
+    capture::save_bgra_png(
+        &out_dir.join("e2e_toast_startup_dark.png"),
+        &toast_d,
+        toast_dw,
+        toast_dh,
+    )?;
+
     // 6. Real clipboard dual-format write + readback verification.
     win32::copy_bgra_image(msg_hwnd, &exp_bgra, exp_w, exp_h)?;
     let clip = win32::read_clipboard_formats(msg_hwnd)?;
@@ -476,11 +513,12 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         capture::CaptureEngine::Gdi => "GDI",
     };
     let report = format!(
-        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"renderer_init_ms\": {:.2},\n  \"frame_bench_avg_ms\": {:.3},\n  \"frame_bench_max_ms\": {:.3},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"interactive_overlay\": true,\n  \"interactive_pin\": true,\n  \"interactive_settings\": true,\n  \"interactive_toasts\": true,\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
+        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"renderer_init_ms\": {:.2},\n  \"frame_bench_avg_ms\": {:.3},\n  \"frame_bench_max_ms\": {:.3},\n  \"tray_menu_render_avg_ms\": {:.3},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"interactive_overlay\": true,\n  \"interactive_pin\": true,\n  \"interactive_settings\": true,\n  \"interactive_toasts\": true,\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
         frame.capture_ms,
         renderer_init_ms,
         frame_bench_avg_ms,
         frame_bench_max_ms,
+        tray_menu_render_avg_ms,
         bounds.width,
         bounds.height,
         windows_list.len(),

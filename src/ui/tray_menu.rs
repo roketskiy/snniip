@@ -12,11 +12,11 @@ use windows::Win32::Foundation::SIZE;
 use windows::Win32::Foundation::WPARAM;
 use windows::Win32::Graphics::Gdi::AC_SRC_ALPHA;
 use windows::Win32::Graphics::Gdi::AC_SRC_OVER;
-use windows::Win32::Graphics::Gdi::ANTIALIASED_QUALITY;
 use windows::Win32::Graphics::Gdi::BI_RGB;
 use windows::Win32::Graphics::Gdi::BITMAPINFO;
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 use windows::Win32::Graphics::Gdi::BLENDFUNCTION;
+use windows::Win32::Graphics::Gdi::CLEARTYPE_NATURAL_QUALITY;
 use windows::Win32::Graphics::Gdi::CLIP_DEFAULT_PRECIS;
 use windows::Win32::Graphics::Gdi::CreateCompatibleDC;
 use windows::Win32::Graphics::Gdi::CreateDIBSection;
@@ -32,7 +32,7 @@ use windows::Win32::Graphics::Gdi::DeleteDC;
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Graphics::Gdi::DrawTextW;
 use windows::Win32::Graphics::Gdi::FF_DONTCARE;
-use windows::Win32::Graphics::Gdi::FW_MEDIUM;
+use windows::Win32::Graphics::Gdi::FONT_QUALITY;
 use windows::Win32::Graphics::Gdi::FW_NORMAL;
 use windows::Win32::Graphics::Gdi::GetDC;
 use windows::Win32::Graphics::Gdi::GetMonitorInfoW;
@@ -102,9 +102,9 @@ use crate::win32::dpi::window_dpi_scale;
 
 const ITEM_COUNT: usize = 6;
 const SHADOW_PAD: f32 = 14.0;
-const CARD_W: f32 = 228.0;
+const CARD_W: f32 = 236.0;
 const CARD_PAD_Y: f32 = 6.0;
-const ROW_H: f32 = 34.0;
+const ROW_H: f32 = 36.0;
 const SEP_H: f32 = 9.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -767,23 +767,7 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
         let _ = SetBkMode(mem_dc, TRANSPARENT);
 
         let font_main = CreateFontW(
-            -((13.0 * s).round() as i32),
-            0,
-            0,
-            0,
-            FW_MEDIUM.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY,
-            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
-            w!("Microsoft YaHei UI"),
-        );
-        let font_sub = CreateFontW(
-            -((11.5 * s).round() as i32),
+            -((15.5 * s).round() as i32),
             0,
             0,
             0,
@@ -794,7 +778,23 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
             DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY,
+            FONT_QUALITY(CLEARTYPE_NATURAL_QUALITY as u8),
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            w!("Microsoft YaHei UI"),
+        );
+        let font_sub = CreateFontW(
+            -((13.0 * s).round() as i32),
+            0,
+            0,
+            0,
+            FW_NORMAL.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            FONT_QUALITY(CLEARTYPE_NATURAL_QUALITY as u8),
             (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
             w!("Microsoft YaHei UI"),
         );
@@ -897,7 +897,7 @@ fn draw_menu_icon(
     icon: MenuIcon,
     rgb: (f32, f32, f32),
 ) {
-    let sw = 1.35 * s;
+    let sw = 1.45 * s;
     match icon {
         MenuIcon::Capture => {
             let half = 5.4 * s;
