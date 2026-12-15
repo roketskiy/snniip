@@ -46,6 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::Win32::UI::WindowsAndMessaging::RegisterClassExW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
 use windows::Win32::UI::WindowsAndMessaging::SetCursor;
+use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows::Win32::UI::WindowsAndMessaging::TPM_LEFTALIGN;
@@ -348,6 +349,7 @@ unsafe extern "system" fn pin_wnd_proc(
 
         match msg {
             WM_LBUTTONDOWN => {
+                let _ = SetForegroundWindow(hwnd);
                 state.dragging = true;
                 let _ = GetCursorPos(&mut state.drag_start_cursor);
                 let mut rc = RECT::default();

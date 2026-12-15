@@ -680,7 +680,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                         state.request_repaint(hwnd);
                     }
                     CaptureMode::Editing => {
-                        state.toolbar_interaction.pressed_btn = None;
+                        let had_pressed = state.toolbar_interaction.pressed_btn.take().is_some();
                         if let Some(action) = state.drag_action.take() {
                             if action == DragAction::DrawAnnotation {
                                 state.annotations.commit_draft();
@@ -702,6 +702,9 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 return LRESULT(0);
                             }
                         }
+                        if had_pressed {
+                            state.request_repaint(hwnd);
+                        }
                     }
                     CaptureMode::HoverWindow => {}
                 }
@@ -715,6 +718,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                         .is_some_and(|l| l.contains_point(cx, cy));
                     if !in_toolbar && state.annotations.active_tool.is_none() {
                         perform_copy_and_close(hwnd, state);
+                    } else {
+                        handle_editing_lbuttondown(hwnd, state, cx, cy);
                     }
                 }
                 LRESULT(0)

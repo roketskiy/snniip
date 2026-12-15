@@ -157,9 +157,21 @@ impl AppState {
         }
     }
 
-    fn apply_config(&mut self, new_cfg: AppConfig) {
+    fn apply_config(&mut self, mut new_cfg: AppConfig) {
         if new_cfg.hotkey != self.config.hotkey {
-            let _ = self.hotkey_guard.register(new_cfg.hotkey);
+            if self.hotkey_guard.register(new_cfg.hotkey).is_err() {
+                let fallback = self.hotkey_guard.current().unwrap_or(self.config.hotkey);
+                new_cfg.hotkey = fallback;
+                show_capture_toast(
+                    new_cfg.theme,
+                    &[],
+                    0,
+                    0,
+                    "快捷键已被占用",
+                    &format!("已保留原快捷键: {fallback}"),
+                    None,
+                );
+            }
             self.tray.update_tooltip(&new_cfg.hotkey.to_string());
         }
         if new_cfg.auto_start != self.config.auto_start {

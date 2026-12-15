@@ -691,11 +691,13 @@ impl D2dRenderer {
                             self.draw_annotation(frame, draft)?;
                         }
                         if let Some((tx, ty, text)) = state.text_editing {
+                            let font_sz = 16.0 + (state.annotations.weight.px() - 2.2) * 2.5;
                             self.draw_live_text_box(
                                 tx,
                                 ty,
                                 text,
                                 state.annotations.current_color(),
+                                font_sz,
                                 state.scale,
                             )?;
                         }
@@ -711,11 +713,13 @@ impl D2dRenderer {
                             self.draw_annotation(frame, draft)?;
                         }
                         if let Some((tx, ty, text)) = state.text_editing {
+                            let font_sz = 16.0 + (state.annotations.weight.px() - 2.2) * 2.5;
                             self.draw_live_text_box(
                                 tx,
                                 ty,
                                 text,
                                 state.annotations.current_color(),
+                                font_sz,
                                 state.scale,
                             )?;
                         }
@@ -2012,11 +2016,12 @@ impl D2dRenderer {
         y: f32,
         text: &str,
         color: Color,
+        font_size: f32,
         scale: f32,
     ) -> Result<(), String> {
         let s = scale.max(1.0);
-        let box_w = ((text.chars().count().max(4) as f32) * 14.0 + 28.0) * s;
-        let box_h = 34.0 * s;
+        let box_w = ((text.chars().count().max(4) as f32) * (font_size * 0.78) + 28.0) * s;
+        let box_h = (font_size + 14.0) * s;
         let rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: x - 6.0 * s,
@@ -2029,6 +2034,7 @@ impl D2dRenderer {
         };
         // SAFETY: Called within active `BeginDraw`/`EndDraw`.
         unsafe {
+            let fmt = self.create_text_format(font_size)?;
             self.set_brush(Color::rgba8(20, 22, 28, 0.55));
             self.d2d_context
                 .FillRoundedRectangle(&rr, &self.solid_brush);
@@ -2051,7 +2057,7 @@ impl D2dRenderer {
             self.set_brush(color);
             self.d2d_context.DrawText(
                 &wide,
-                &self.font_text,
+                &fmt,
                 &rect,
                 &self.solid_brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,

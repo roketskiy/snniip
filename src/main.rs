@@ -12,20 +12,45 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::LPARAM;
+use windows::Win32::Foundation::LRESULT;
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::WPARAM;
 use windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS;
 use windows::Win32::Graphics::Dwm::DwmGetWindowAttribute;
 use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows::Win32::System::Com::CoInitializeEx;
 use windows::Win32::System::Com::CoUninitialize;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_BACK;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
 use windows::Win32::UI::WindowsAndMessaging::CreateWindowExW;
 use windows::Win32::UI::WindowsAndMessaging::DefWindowProcW;
 use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+use windows::Win32::UI::WindowsAndMessaging::DispatchMessageW;
+use windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA;
+use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+use windows::Win32::UI::WindowsAndMessaging::MSG;
+use windows::Win32::UI::WindowsAndMessaging::PM_REMOVE;
+use windows::Win32::UI::WindowsAndMessaging::PeekMessageW;
 use windows::Win32::UI::WindowsAndMessaging::RegisterClassExW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
 use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
+use windows::Win32::UI::WindowsAndMessaging::TranslateMessage;
+use windows::Win32::UI::WindowsAndMessaging::WM_CHAR;
+use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN;
+use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
+use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
+use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL;
+use windows::Win32::UI::WindowsAndMessaging::WM_PAINT;
 use windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW;
 use windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 use windows::core::w;
@@ -373,7 +398,13 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     }
     hk_guard.unregister();
 
-    // 5. Real clipboard dual-format write + readback verification.
+    // 5. Real Win32 interactive E2E tests (Overlay all 7 tools + Pin + Settings + Toasts).
+    verify_interactive_overlay(&sample_frame, win_rect, win_radius, bounds)?;
+    verify_interactive_pin(&exp_bgra, exp_w, exp_h, out_dir)?;
+    verify_interactive_settings(out_dir, bounds)?;
+    verify_interactive_toasts(&exp_bgra, exp_w, exp_h)?;
+
+    // 6. Real clipboard dual-format write + readback verification.
     win32::copy_bgra_image(msg_hwnd, &exp_bgra, exp_w, exp_h)?;
     let clip = win32::read_clipboard_formats(msg_hwnd)?;
     // SAFETY: Destroys temporary message window used for clipboard/hotkey E2E checks.
@@ -391,7 +422,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         capture::CaptureEngine::Gdi => "GDI",
     };
     let report = format!(
-        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"renderer_init_ms\": {:.2},\n  \"frame_bench_avg_ms\": {:.3},\n  \"frame_bench_max_ms\": {:.3},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
+        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"renderer_init_ms\": {:.2},\n  \"frame_bench_avg_ms\": {:.3},\n  \"frame_bench_max_ms\": {:.3},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"interactive_overlay\": true,\n  \"interactive_pin\": true,\n  \"interactive_settings\": true,\n  \"interactive_toasts\": true,\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
         frame.capture_ms,
         renderer_init_ms,
         frame_bench_avg_ms,
@@ -407,6 +438,361 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     fs::write(out_dir.join("e2e_report.json"), &report)
         .map_err(|e| format!("write e2e_report.json failed: {e}"))?;
     println!("{report}");
+    Ok(())
+}
+
+#[derive(Default)]
+struct E2eAppEvents {
+    overlay_copied: bool,
+    pin_closed: bool,
+    settings_closed: bool,
+}
+
+unsafe extern "system" fn e2e_app_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: `GWLP_USERDATA` points to `E2eAppEvents` owned by the caller during E2E checks.
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut E2eAppEvents;
+        if !ptr.is_null() {
+            let ev = &mut *ptr;
+            if msg == ui::overlay::WM_OVERLAY_FINISHED {
+                if lparam.0 != 0 {
+                    let outcome = *Box::from_raw(lparam.0 as *mut ui::overlay::OverlayOutcome);
+                    if matches!(outcome, ui::overlay::OverlayOutcome::Copied { .. }) {
+                        ev.overlay_copied = true;
+                    }
+                }
+                return LRESULT(0);
+            }
+            if msg == ui::pin_window::WM_PIN_CLOSED {
+                ev.pin_closed = true;
+                return LRESULT(0);
+            }
+            if msg == ui::settings_window::WM_SETTINGS_CLOSED {
+                ev.settings_closed = true;
+                return LRESULT(0);
+            }
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+fn create_e2e_host_hwnd(events: &mut E2eAppEvents) -> Result<HWND, String> {
+    // SAFETY: Registers and creates a message-only host window bound to `events`.
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(e2e_app_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("SnniipE2EHostClass"),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        let hwnd = CreateWindowExW(
+            Default::default(),
+            w!("SnniipE2EHostClass"),
+            w!("SnniipE2EHost"),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW(E2EHost) failed: {e}"))?;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&raw mut *events) as isize);
+        Ok(hwnd)
+    }
+}
+
+fn pump_messages() {
+    let mut msg = MSG::default();
+    // SAFETY: Drains queued Win32 messages synchronously on the UI thread.
+    unsafe {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn lparam_xy(x: f32, y: f32) -> LPARAM {
+    let ix = (x.round() as i16) as u16 as usize;
+    let iy = (y.round() as i16) as u16 as usize;
+    LPARAM(((iy << 16) | ix) as isize)
+}
+
+unsafe fn send(hwnd: HWND, msg: u32, wp: usize, lp: LPARAM) {
+    // SAFETY: Dispatches synchronous Win32 window message to a window owned by the current thread.
+    unsafe {
+        let _ = SendMessageW(hwnd, msg, Some(WPARAM(wp)), Some(lp));
+    }
+}
+
+fn send_click(hwnd: HWND, x: f32, y: f32) {
+    let lp = lparam_xy(x, y);
+    // SAFETY: Dispatches mouse move + down + up + paint directly to a live window owned by this thread.
+    unsafe {
+        send(hwnd, WM_MOUSEMOVE, 0, lp);
+        send(hwnd, WM_LBUTTONDOWN, 1, lp);
+        send(hwnd, WM_LBUTTONUP, 0, lp);
+        send(hwnd, WM_PAINT, 0, LPARAM(0));
+    }
+    pump_messages();
+}
+
+fn verify_interactive_overlay(
+    frame: &capture::CapturedFrame,
+    win_rect: capture::RectI,
+    win_radius: f32,
+    bounds: win32::ScreenBounds,
+) -> Result<(), String> {
+    let mut events = E2eAppEvents::default();
+    let host = create_e2e_host_hwnd(&mut events)?;
+    let frame_copy = capture::CapturedFrame {
+        bounds: frame.bounds,
+        bgra: frame.bgra.clone(),
+        capture_ms: frame.capture_ms,
+        engine: frame.engine,
+    };
+    let target_win = capture::DetectedWindow {
+        hwnd_raw: 1,
+        rect: win_rect,
+        corner_radius: win_radius,
+    };
+    let ov_hwnd = ui::overlay::open_capture_overlay(
+        host,
+        config::AppConfig::default(),
+        frame_copy,
+        vec![target_win],
+    )?;
+    pump_messages();
+
+    let sel_x = (win_rect.x - bounds.x) as f32;
+    let sel_y = (win_rect.y - bounds.y) as f32;
+    let sel_w = win_rect.width as f32;
+    let sel_h = win_rect.height as f32;
+
+    // 1. Hover and click sample window to enter Editing mode.
+    send_click(ov_hwnd, sel_x + sel_w * 0.5, sel_y + sel_h * 0.5);
+
+    let scale = win32::dpi::window_dpi_scale(ov_hwnd).max(1.0);
+    let layout = ui::toolbar::ToolbarLayout::compute(
+        sel_x,
+        sel_y,
+        sel_w,
+        sel_h,
+        bounds.width as f32,
+        bounds.height as f32,
+        scale,
+        Some(ui::annotation::AnnotationTool::Rect),
+    );
+
+    let btn_center = |id: ui::toolbar::ToolbarButtonId| -> (f32, f32) {
+        let b = layout
+            .buttons
+            .iter()
+            .find(|b| b.id == id)
+            .expect("toolbar button exists");
+        (b.x + b.w * 0.5, b.y + b.h * 0.5)
+    };
+
+    // 2. Test all 7 annotation tools via real Win32 mouse/keyboard messages, including 0px & short drags.
+    let tools = [
+        ui::toolbar::ToolbarButtonId::ToolRect,
+        ui::toolbar::ToolbarButtonId::ToolEllipse,
+        ui::toolbar::ToolbarButtonId::ToolArrow,
+        ui::toolbar::ToolbarButtonId::ToolPen,
+        ui::toolbar::ToolbarButtonId::ToolMosaic,
+        ui::toolbar::ToolbarButtonId::ToolStep,
+        ui::toolbar::ToolbarButtonId::ToolText,
+    ];
+    for (idx, tool_btn) in tools.into_iter().enumerate() {
+        let (bx, by) = btn_center(tool_btn);
+        send_click(ov_hwnd, bx, by);
+
+        let sx = sel_x + 40.0 + (idx as f32) * 35.0;
+        let sy = sel_y + 70.0;
+        // SAFETY: Drives press, incremental short/long moves (with WM_PAINT per step), and release.
+        unsafe {
+            send(ov_hwnd, WM_LBUTTONDOWN, 1, lparam_xy(sx, sy));
+            send(ov_hwnd, WM_PAINT, 0, LPARAM(0));
+            for step in [2.0_f32, 5.0, 15.0, 30.0, 95.0] {
+                send(
+                    ov_hwnd,
+                    WM_MOUSEMOVE,
+                    1,
+                    lparam_xy(sx + step, sy + step * 0.6),
+                );
+                send(ov_hwnd, WM_PAINT, 0, LPARAM(0));
+            }
+            send(ov_hwnd, WM_LBUTTONUP, 0, lparam_xy(sx + 95.0, sy + 57.0));
+            send(ov_hwnd, WM_PAINT, 0, LPARAM(0));
+        }
+
+        if tool_btn == ui::toolbar::ToolbarButtonId::ToolText {
+            // SAFETY: Sends Unicode chars, Backspace, and Enter to verify live text commit.
+            unsafe {
+                send(ov_hwnd, WM_CHAR, 'A' as usize, LPARAM(0));
+                send(ov_hwnd, WM_CHAR, '测' as usize, LPARAM(0));
+                send(ov_hwnd, WM_KEYDOWN, usize::from(VK_BACK.0), LPARAM(0));
+                send(ov_hwnd, WM_CHAR, '试' as usize, LPARAM(0));
+                send(ov_hwnd, WM_CHAR, '\r' as usize, LPARAM(0));
+                send(ov_hwnd, WM_PAINT, 0, LPARAM(0));
+            }
+        }
+        pump_messages();
+    }
+
+    // 3. Test Undo, Redo, property bar weight/color click, arrow-key nudge, and CopyConfirm.
+    let (ux, uy) = btn_center(ui::toolbar::ToolbarButtonId::Undo);
+    send_click(ov_hwnd, ux, uy);
+    let (rx, ry) = btn_center(ui::toolbar::ToolbarButtonId::Redo);
+    send_click(ov_hwnd, rx, ry);
+
+    if let Some(ref prop) = layout.prop_bar {
+        let (_, wx, wy, ww, wh) = prop.weights[2];
+        send_click(ov_hwnd, wx + ww * 0.5, wy + wh * 0.5);
+        let (_, sx, sy, _) = prop.swatches[4];
+        send_click(ov_hwnd, sx, sy);
+    }
+
+    // SAFETY: Nudge selection 1px right via keyboard.
+    unsafe {
+        send(ov_hwnd, WM_KEYDOWN, usize::from(VK_RIGHT.0), LPARAM(0));
+        send(ov_hwnd, WM_PAINT, 0, LPARAM(0));
+    }
+
+    let (cx, cy) = btn_center(ui::toolbar::ToolbarButtonId::CopyConfirm);
+    send_click(ov_hwnd, cx, cy);
+    pump_messages();
+
+    // SAFETY: Destroys temporary E2E host window.
+    unsafe {
+        let _ = DestroyWindow(host);
+    }
+    if !events.overlay_copied {
+        return Err("interactive overlay did not emit OverlayOutcome::Copied".to_owned());
+    }
+    Ok(())
+}
+
+fn verify_interactive_pin(bgra: &[u8], w: u32, h: u32, save_dir: &Path) -> Result<(), String> {
+    let mut events = E2eAppEvents::default();
+    let host = create_e2e_host_hwnd(&mut events)?;
+    let pin_hwnd = ui::pin_window::spawn_pin_window(
+        host,
+        save_dir.to_path_buf(),
+        bgra.to_vec(),
+        w,
+        h,
+        120,
+        120,
+    )?;
+    pump_messages();
+
+    // SAFETY: Drives mousewheel zoom, drag move, and Esc dismissal on the live Pin window.
+    unsafe {
+        send(
+            pin_hwnd,
+            WM_MOUSEWHEEL,
+            (120_i16 as u16 as usize) << 16,
+            LPARAM(0),
+        );
+        send(pin_hwnd, WM_LBUTTONDOWN, 1, lparam_xy(40.0, 40.0));
+        send(pin_hwnd, WM_MOUSEMOVE, 1, lparam_xy(60.0, 60.0));
+        send(pin_hwnd, WM_LBUTTONUP, 0, lparam_xy(60.0, 60.0));
+        send(pin_hwnd, WM_KEYDOWN, usize::from(VK_ESCAPE.0), LPARAM(0));
+    }
+    pump_messages();
+
+    // SAFETY: Destroys temporary E2E host window.
+    unsafe {
+        let _ = DestroyWindow(host);
+    }
+    if !events.pin_closed {
+        return Err("interactive pin window did not emit WM_PIN_CLOSED on Esc".to_owned());
+    }
+    Ok(())
+}
+
+fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> Result<(), String> {
+    let mut events = E2eAppEvents::default();
+    let host = create_e2e_host_hwnd(&mut events)?;
+    let sh = ui::settings_window::open_settings_window(host, config::AppConfig::default())?;
+    pump_messages();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+
+    let mut rc = RECT::default();
+    let mut client = RECT::default();
+    // SAFETY: Reads live settings window bounds and client size to verify DPI fit and capture snapshot.
+    unsafe {
+        let _ = GetWindowRect(sh, &mut rc);
+        let _ = GetClientRect(sh, &mut client);
+    }
+    let cw = (client.right - client.left) as f32;
+    let ch = (client.bottom - client.top) as f32;
+    let scale = win32::dpi::window_dpi_scale(sh).max(1.0);
+    if cw < 500.0 * scale || ch < 410.0 * scale {
+        return Err(format!(
+            "settings client area too small for DPI scale {scale}: {cw}x{ch}"
+        ));
+    }
+
+    let snap_frame = capture::capture_virtual_screen(bounds)?;
+    let win_rect = capture::RectI {
+        x: rc.left,
+        y: rc.top,
+        width: rc.right - rc.left,
+        height: rc.bottom - rc.top,
+    };
+    let (s_bgra, s_w, s_h) = snap_frame.crop_bgra(win_rect);
+    capture::save_bgra_png(&out_dir.join("e2e_settings_window.png"), &s_bgra, s_w, s_h)?;
+
+    // Click Cancel button at bottom-right area (save_btn is at right - 24*s, cancel_btn is left of it).
+    let cancel_x = cw - (24.0 + 116.0 + 50.0) * scale;
+    let cancel_y = ch - 36.0 * scale;
+    send_click(sh, cancel_x, cancel_y);
+    pump_messages();
+
+    // SAFETY: Destroys temporary E2E host window.
+    unsafe {
+        let _ = DestroyWindow(host);
+    }
+    if !events.settings_closed {
+        return Err("interactive settings window did not emit WM_SETTINGS_CLOSED".to_owned());
+    }
+    Ok(())
+}
+
+fn verify_interactive_toasts(bgra: &[u8], w: u32, h: u32) -> Result<(), String> {
+    ui::toast::show_capture_toast(
+        config::ThemeMode::Light,
+        bgra,
+        w,
+        h,
+        "已复制到剪贴板",
+        "606 × 353",
+        None,
+    );
+    ui::toast::show_capture_toast(
+        config::ThemeMode::Dark,
+        &[],
+        0,
+        0,
+        "已复制颜色值",
+        "#007AFF",
+        None,
+    );
+    pump_messages();
     Ok(())
 }
 

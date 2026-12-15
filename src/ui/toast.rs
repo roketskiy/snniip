@@ -412,6 +412,21 @@ fn render_toast_card(
                     None,
                 );
             }
+        } else if let Some((r, g, b)) = parse_hex_color(subtitle) {
+            let swatch_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: 20.0,
+                    top: 16.0,
+                    right: 78.0,
+                    bottom: 68.0,
+                },
+                radiusX: 10.0,
+                radiusY: 10.0,
+            };
+            if let Ok(sw_br) = rt.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a: 1.0 }, None) {
+                rt.FillRoundedRectangle(&swatch_rr, &sw_br);
+                rt.DrawRoundedRectangle(&swatch_rr, &border_br, 1.0, None);
+            }
         }
 
         let fg = rt
@@ -598,4 +613,19 @@ unsafe extern "system" fn toast_wnd_proc(
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
+}
+
+fn parse_hex_color(s: &str) -> Option<(f32, f32, f32)> {
+    let hex = s.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+    ))
 }

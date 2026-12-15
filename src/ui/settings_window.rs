@@ -55,12 +55,15 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::Win32::UI::WindowsAndMessaging::RegisterClassExW;
 use windows::Win32::UI::WindowsAndMessaging::SPI_GETWORKAREA;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER;
 use windows::Win32::UI::WindowsAndMessaging::SetCursor;
 use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
+use windows::Win32::UI::WindowsAndMessaging::SetWindowPos;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
+use windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND;
 use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
 use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
 use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
@@ -122,6 +125,7 @@ struct SettingsState {
     fmt_title: IDWriteTextFormat,
     fmt_body: IDWriteTextFormat,
     fmt_small: IDWriteTextFormat,
+    fmt_small_center: IDWriteTextFormat,
     fmt_center: IDWriteTextFormat,
 }
 
@@ -171,11 +175,17 @@ pub fn open_settings_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, S
             size_of::<windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
 
+        let scale = window_dpi_scale(hwnd).max(1.0);
+        let scaled_w = (540.0 * scale).round() as i32;
+        let scaled_h = (476.0 * scale).round() as i32;
+        let sx = work.left + ((work.right - work.left) - scaled_w) / 2;
+        let sy = work.top + ((work.bottom - work.top) - scaled_h) / 2;
+        let _ = SetWindowPos(hwnd, None, sx, sy, scaled_w, scaled_h, SWP_NOZORDER);
+
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
         let cw = (client.right - client.left).max(1) as u32;
         let ch = (client.bottom - client.top).max(1) as u32;
-        let scale = window_dpi_scale(hwnd).max(1.0);
 
         let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
             .map_err(|e| format!("D2D1CreateFactory: {e}"))?;
@@ -236,6 +246,20 @@ pub fn open_settings_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, S
             .map_err(|e| format!("{e}"))?;
         let _ = fmt_small.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
+        let fmt_small_center = dwrite
+            .CreateTextFormat(
+                w!("Microsoft YaHei UI"),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                11.5 * scale,
+                w!("zh-CN"),
+            )
+            .map_err(|e| format!("{e}"))?;
+        let _ = fmt_small_center.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = fmt_small_center.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
         let fmt_center = dwrite
             .CreateTextFormat(
                 w!("Microsoft YaHei UI"),
@@ -263,6 +287,7 @@ pub fn open_settings_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, S
             fmt_title,
             fmt_body,
             fmt_small,
+            fmt_small_center,
             fmt_center,
         });
         let ptr = Box::into_raw(state);
@@ -627,7 +652,7 @@ impl SettingsState {
 
             draw_pill_btn(
                 &self.rt,
-                &self.fmt_small,
+                &self.fmt_small_center,
                 &ctrl_br,
                 &border_br,
                 &fg,
@@ -639,7 +664,7 @@ impl SettingsState {
             );
             draw_pill_btn(
                 &self.rt,
-                &self.fmt_small,
+                &self.fmt_small_center,
                 &ctrl_br,
                 &border_br,
                 &fg,
@@ -716,7 +741,7 @@ impl SettingsState {
             let light_active = self.draft.theme == ThemeMode::Light;
             draw_pill_btn(
                 &self.rt,
-                &self.fmt_small,
+                &self.fmt_small_center,
                 if light_active { &accent_br } else { &ctrl_br },
                 &border_br,
                 if light_active { &white_br } else { &fg },
@@ -728,7 +753,7 @@ impl SettingsState {
             );
             draw_pill_btn(
                 &self.rt,
-                &self.fmt_small,
+                &self.fmt_small_center,
                 if !light_active { &accent_br } else { &ctrl_br },
                 &border_br,
                 if !light_active { &white_br } else { &fg },
@@ -961,6 +986,7 @@ unsafe extern "system" fn settings_wnd_proc(
         let state = &mut *ptr;
 
         match msg {
+            WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 let _ = ValidateRect(Some(hwnd), None);
                 let _ = state.render();
