@@ -138,8 +138,8 @@ const LOGICAL_H: f32 = 564.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ControlHit {
-    CloseTraffic,
-    MinimizeTraffic,
+    CloseBtn,
+    MinimizeBtn,
     HeaderDrag,
     HotkeyBox,
     BrowseDir,
@@ -538,9 +538,8 @@ fn register_settings_class() -> Result<(), String> {
 
 struct LayoutRects {
     header: D2D_RECT_F,
-    close_dot: D2D_RECT_F,
-    min_dot: D2D_RECT_F,
-    traffic_zone: D2D_RECT_F,
+    close_btn: D2D_RECT_F,
+    min_btn: D2D_RECT_F,
     card1: D2D_RECT_F,
     row1: D2D_RECT_F,
     row2: D2D_RECT_F,
@@ -576,25 +575,19 @@ impl SettingsState {
             bottom: header_h,
         };
 
-        let dot_d = 12.0 * s;
-        let dot_y = (header_h - dot_d) * 0.5;
-        let close_dot = D2D_RECT_F {
-            left: 18.0 * s,
-            top: dot_y,
-            right: 18.0 * s + dot_d,
-            bottom: dot_y + dot_d,
+        let cap_size = 28.0 * s;
+        let cap_y = (header_h - cap_size) * 0.5;
+        let close_btn = D2D_RECT_F {
+            left: self.client_w - 14.0 * s - cap_size,
+            top: cap_y,
+            right: self.client_w - 14.0 * s,
+            bottom: cap_y + cap_size,
         };
-        let min_dot = D2D_RECT_F {
-            left: close_dot.right + 8.0 * s,
-            top: dot_y,
-            right: close_dot.right + 8.0 * s + dot_d,
-            bottom: dot_y + dot_d,
-        };
-        let traffic_zone = D2D_RECT_F {
-            left: close_dot.left - 4.0 * s,
-            top: dot_y - 4.0 * s,
-            right: min_dot.right + 4.0 * s,
-            bottom: dot_y + dot_d + 4.0 * s,
+        let min_btn = D2D_RECT_F {
+            left: close_btn.left - 4.0 * s - cap_size,
+            top: cap_y,
+            right: close_btn.left - 4.0 * s,
+            bottom: cap_y + cap_size,
         };
 
         let card_l = pad;
@@ -737,9 +730,8 @@ impl SettingsState {
 
         LayoutRects {
             header,
-            close_dot,
-            min_dot,
-            traffic_zone,
+            close_btn,
+            min_btn,
             card1,
             row1,
             row2,
@@ -768,14 +760,11 @@ impl SettingsState {
         let r = self.layout();
         let in_rc =
             |rc: D2D_RECT_F| px >= rc.left && px <= rc.right && py >= rc.top && py <= rc.bottom;
-        let in_pad = |rc: D2D_RECT_F, p: f32| {
-            px >= rc.left - p && px <= rc.right + p && py >= rc.top - p && py <= rc.bottom + p
-        };
 
-        if in_pad(r.close_dot, 3.0 * self.scale) {
-            Some(ControlHit::CloseTraffic)
-        } else if in_pad(r.min_dot, 3.0 * self.scale) {
-            Some(ControlHit::MinimizeTraffic)
+        if in_rc(r.close_btn) {
+            Some(ControlHit::CloseBtn)
+        } else if in_rc(r.min_btn) {
+            Some(ControlHit::MinimizeBtn)
         } else if in_rc(r.header) {
             Some(ControlHit::HeaderDrag)
         } else if in_rc(r.hotkey_box) {
@@ -887,34 +876,8 @@ impl SettingsState {
                 None,
             );
 
-            // Mac traffic lights (Close & Minimize).
-            let traffic_hovered = matches!(
-                self.hovered,
-                Some(ControlHit::CloseTraffic | ControlHit::MinimizeTraffic)
-            );
-            draw_traffic_light(
-                &self.rt,
-                &self.stroke_round,
-                rects.close_dot,
-                rgba(255, 95, 87, 1.0),
-                rgba(224, 68, 62, 1.0),
-                traffic_hovered,
-                true,
-                s,
-            );
-            draw_traffic_light(
-                &self.rt,
-                &self.stroke_round,
-                rects.min_dot,
-                rgba(254, 188, 46, 1.0),
-                rgba(222, 158, 30, 1.0),
-                traffic_hovered,
-                false,
-                s,
-            );
-
-            // Header App logo + Title + Version pill (centered visually).
-            let title_x = rects.traffic_zone.right + 14.0 * s;
+            // Header App logo + Title + Version pill aligned to card left edge.
+            let title_x = pad;
             let logo_size = 24.0 * s;
             let logo_rc = D2D_RECT_F {
                 left: title_x,
@@ -951,6 +914,28 @@ impl SettingsState {
             self.rt
                 .DrawRoundedRectangle(&ver_rr, &br_track_bd, 1.0, None);
             draw_text(&self.rt, &self.fmt_badge, &br_sub, ver_rc, "v0.1");
+
+            // Windows-style top-right Minimize & Close buttons.
+            draw_win_caption_btn(
+                &self.rt,
+                &self.stroke_round,
+                rects.min_btn,
+                false,
+                self.hovered == Some(ControlHit::MinimizeBtn),
+                self.pressed == Some(ControlHit::MinimizeBtn),
+                &p,
+                s,
+            );
+            draw_win_caption_btn(
+                &self.rt,
+                &self.stroke_round,
+                rects.close_btn,
+                true,
+                self.hovered == Some(ControlHit::CloseBtn),
+                self.pressed == Some(ControlHit::CloseBtn),
+                &p,
+                s,
+            );
 
             // Section 1 header.
             draw_text(
@@ -1754,73 +1739,89 @@ unsafe fn draw_row_divider(
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_traffic_light(
+unsafe fn draw_win_caption_btn(
     rt: &ID2D1HwndRenderTarget,
     stroke: &ID2D1StrokeStyle,
     rect: D2D_RECT_F,
-    fill_c: D2D1_COLOR_F,
-    border_c: D2D1_COLOR_F,
-    show_glyph: bool,
     is_close: bool,
+    hovered: bool,
+    pressed: bool,
+    p: &SettingsPalette,
     s: f32,
 ) {
     let cx = (rect.left + rect.right) * 0.5;
     let cy = (rect.top + rect.bottom) * 0.5;
-    let r = (rect.right - rect.left) * 0.5;
     // SAFETY: Called within active `BeginDraw`/`EndDraw`.
     unsafe {
-        let Ok(fill_br) = solid(rt, fill_c) else {
-            return;
-        };
-        let Ok(bd_br) = solid(rt, border_c) else {
-            return;
-        };
-        let e = D2D1_ELLIPSE {
-            point: Vector2 { X: cx, Y: cy },
-            radiusX: r,
-            radiusY: r,
-        };
-        rt.FillEllipse(&e, &fill_br);
-        rt.DrawEllipse(&e, &bd_br, 0.8 * s, None);
-
-        if show_glyph && let Ok(g_br) = solid(rt, rgba(72, 24, 16, 0.85)) {
-            let d = 2.6 * s;
-            if is_close {
-                rt.DrawLine(
-                    Vector2 {
-                        X: cx - d,
-                        Y: cy - d,
-                    },
-                    Vector2 {
-                        X: cx + d,
-                        Y: cy + d,
-                    },
-                    &g_br,
-                    1.35 * s,
-                    stroke,
-                );
-                rt.DrawLine(
-                    Vector2 {
-                        X: cx + d,
-                        Y: cy - d,
-                    },
-                    Vector2 {
-                        X: cx - d,
-                        Y: cy + d,
-                    },
-                    &g_br,
-                    1.35 * s,
-                    stroke,
-                );
+        if hovered || pressed {
+            let bg_c = if is_close {
+                if pressed {
+                    rgba(204, 36, 46, 0.96)
+                } else {
+                    rgba(232, 46, 56, 0.92)
+                }
+            } else if pressed {
+                p.btn_press_bot
             } else {
-                rt.DrawLine(
-                    Vector2 { X: cx - d, Y: cy },
-                    Vector2 { X: cx + d, Y: cy },
-                    &g_br,
-                    1.4 * s,
-                    stroke,
-                );
+                p.track_bg
+            };
+            if let Ok(bg_br) = solid(rt, bg_c) {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect,
+                    radiusX: 7.0 * s,
+                    radiusY: 7.0 * s,
+                };
+                rt.FillRoundedRectangle(&rr, &bg_br);
             }
+        }
+
+        let icon_c = if is_close && (hovered || pressed) {
+            p.white
+        } else if hovered || pressed {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let Ok(icon_br) = solid(rt, icon_c) else {
+            return;
+        };
+        if is_close {
+            let d = 4.2 * s;
+            rt.DrawLine(
+                Vector2 {
+                    X: cx - d,
+                    Y: cy - d,
+                },
+                Vector2 {
+                    X: cx + d,
+                    Y: cy + d,
+                },
+                &icon_br,
+                1.4 * s,
+                stroke,
+            );
+            rt.DrawLine(
+                Vector2 {
+                    X: cx + d,
+                    Y: cy - d,
+                },
+                Vector2 {
+                    X: cx - d,
+                    Y: cy + d,
+                },
+                &icon_br,
+                1.4 * s,
+                stroke,
+            );
+        } else {
+            let d = 4.6 * s;
+            rt.DrawLine(
+                Vector2 { X: cx - d, Y: cy },
+                Vector2 { X: cx + d, Y: cy },
+                &icon_br,
+                1.4 * s,
+                stroke,
+            );
         }
     }
 }
@@ -2480,11 +2481,11 @@ unsafe extern "system" fn settings_wnd_proc(
                 {
                     match h {
                         ControlHit::HeaderDrag => {}
-                        ControlHit::CloseTraffic | ControlHit::Cancel => {
+                        ControlHit::CloseBtn | ControlHit::Cancel => {
                             let _ = DestroyWindow(hwnd);
                             return LRESULT(0);
                         }
-                        ControlHit::MinimizeTraffic => {
+                        ControlHit::MinimizeBtn => {
                             let _ = ShowWindow(hwnd, SW_MINIMIZE);
                             return LRESULT(0);
                         }
