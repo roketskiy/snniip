@@ -1,6 +1,7 @@
 //! Direct2D 1.1 + Direct3D 11 + DirectWrite GPU renderer for Mac-style micro-skeuomorphic UI.
 
 use std::ptr;
+use std::time::Instant;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::CLSID_D2D1GaussianBlur;
@@ -14,28 +15,26 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COMPOSITE_MODE_SOURCE_OVER;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT;
+use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_BRUSH_PROPERTIES1;
 use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
 use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_OPTIONS_CPU_READ;
 use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_OPTIONS_NONE;
 use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_OPTIONS_TARGET;
 use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_PROPERTIES1;
 use windows::Win32::Graphics::Direct2D::D2D1_CAP_STYLE_ROUND;
-use windows::Win32::Graphics::Direct2D::D2D1_COMBINE_MODE_EXCLUDE;
 use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
 use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
 use windows::Win32::Graphics::Direct2D::D2D1_EXTEND_MODE_CLAMP;
 use windows::Win32::Graphics::Direct2D::D2D1_FACTORY_TYPE_SINGLE_THREADED;
-use windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2;
 use windows::Win32::Graphics::Direct2D::D2D1_GAUSSIANBLUR_PROP_BORDER_MODE;
 use windows::Win32::Graphics::Direct2D::D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION;
 use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR;
 use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
 use windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1;
 use windows::Win32::Graphics::Direct2D::D2D1_LINE_JOIN_ROUND;
-use windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_MAP_OPTIONS_READ;
 use windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_ENUM;
 use windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_FLOAT;
@@ -44,17 +43,17 @@ use windows::Win32::Graphics::Direct2D::D2D1_STROKE_STYLE_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_UNIT_MODE_PIXELS;
 use windows::Win32::Graphics::Direct2D::D2D1CreateFactory;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
+use windows::Win32::Graphics::Direct2D::ID2D1BitmapBrush1;
 use windows::Win32::Graphics::Direct2D::ID2D1Device;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
 use windows::Win32::Graphics::Direct2D::ID2D1Effect;
 use windows::Win32::Graphics::Direct2D::ID2D1Factory;
 use windows::Win32::Graphics::Direct2D::ID2D1Factory1;
 use windows::Win32::Graphics::Direct2D::ID2D1Geometry;
-use windows::Win32::Graphics::Direct2D::ID2D1LinearGradientBrush;
-use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
 use windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 use windows::Win32::Graphics::Direct3D11::D3D11_SDK_VERSION;
@@ -78,9 +77,11 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::Win32::Graphics::Dxgi::CreateDXGIFactory1;
 use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
 use windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_DESC1;
-use windows::Win32::Graphics::Dxgi::DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+use windows::Win32::Graphics::Dxgi::DXGI_SWAP_EFFECT_FLIP_DISCARD;
 use windows::Win32::Graphics::Dxgi::DXGI_USAGE_RENDER_TARGET_OUTPUT;
+use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::IDXGIFactory1;
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain1;
@@ -131,6 +132,7 @@ pub struct OverlayRenderState<'a> {
 
 /// Owns D3D11 + Direct2D 1.1 + DirectWrite resources for the active capture session.
 ///
+/// Reuses cached brushes and 1/4-res blurred backdrop so each frame executes with zero COM allocations.
 /// Dropped immediately when the capture overlay closes so background idle memory stays near zero.
 pub struct D2dRenderer {
     _d3d_device: ID3D11Device,
@@ -139,7 +141,9 @@ pub struct D2dRenderer {
     swap_chain: Option<IDXGISwapChain1>,
     target_bmp: Option<ID2D1Bitmap1>,
     desktop_bmp: ID2D1Bitmap1,
-    blurred_bmp: ID2D1Bitmap1,
+    desktop_brush: ID2D1BitmapBrush1,
+    blurred_brush: ID2D1BitmapBrush1,
+    solid_brush: ID2D1SolidColorBrush,
     dwrite_factory: IDWriteFactory,
     font_badge: IDWriteTextFormat,
     font_step: IDWriteTextFormat,
@@ -164,7 +168,7 @@ impl D2dRenderer {
         let width = frame.bounds.width.max(1) as u32;
         let height = frame.bounds.height.max(1) as u32;
 
-        // SAFETY: Initializes D3D11, DXGI, Direct2D 1.1, DirectWrite, and optional HWND Flip SwapChain.
+        // SAFETY: Initializes D3D11, DXGI, Direct2D 1.1, DirectWrite, cached brushes, and optional SwapChain.
         unsafe {
             let d3d_device = create_d3d_device()?;
             let dxgi_device: IDXGIDevice = d3d_device
@@ -201,7 +205,7 @@ impl D2dRenderer {
                     BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
                     BufferCount: 2,
                     Scaling: windows::Win32::Graphics::Dxgi::DXGI_SCALING_NONE,
-                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                     AlphaMode: DXGI_ALPHA_MODE_IGNORE,
                     Flags: 0,
                 };
@@ -233,7 +237,7 @@ impl D2dRenderer {
             let desktop_props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
                 },
                 dpiX: 96.0,
                 dpiY: 96.0,
@@ -249,11 +253,45 @@ impl D2dRenderer {
                 )
                 .map_err(|err| format!("CreateBitmap(desktop) failed: {err}"))?;
 
-            let blurred_bmp = build_blurred_desktop(&d2d_context, &desktop_bmp, width, height)?;
+            let (blurred_bmp, blur_w, blur_h) =
+                build_blurred_desktop(&d2d_context, &desktop_bmp, width, height)?;
 
             if let Some(ref target) = target_bmp {
                 d2d_context.SetTarget(target);
             }
+
+            let desktop_brush_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            };
+            let desktop_brush = d2d_context
+                .CreateBitmapBrush(&desktop_bmp, Some(&desktop_brush_props), None)
+                .map_err(|err| format!("CreateBitmapBrush(desktop) failed: {err}"))?;
+
+            let blurred_brush_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+            };
+            let blurred_brush = d2d_context
+                .CreateBitmapBrush(&blurred_bmp, Some(&blurred_brush_props), None)
+                .map_err(|err| format!("CreateBitmapBrush(blurred) failed: {err}"))?;
+            let sx = width as f32 / blur_w as f32;
+            let sy = height as f32 / blur_h as f32;
+            blurred_brush.SetTransform(&Matrix3x2::scale(sx, sy));
+
+            let solid_brush = d2d_context
+                .CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 1.0,
+                    },
+                    None,
+                )
+                .map_err(|err| format!("CreateSolidColorBrush(shared) failed: {err}"))?;
 
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|err| format!("DWriteCreateFactory failed: {err}"))?;
@@ -316,7 +354,9 @@ impl D2dRenderer {
                 swap_chain,
                 target_bmp,
                 desktop_bmp,
-                blurred_bmp,
+                desktop_brush,
+                blurred_brush,
+                solid_brush,
                 dwrite_factory,
                 font_badge,
                 font_step,
@@ -328,7 +368,7 @@ impl D2dRenderer {
         }
     }
 
-    /// Renders a full interactive overlay frame and presents the DXGI SwapChain.
+    /// Renders a full interactive overlay frame and presents immediately without VSync blocking.
     pub fn render(
         &self,
         frame: &CapturedFrame,
@@ -341,7 +381,7 @@ impl D2dRenderer {
             return Err("missing swapchain target bitmap".to_owned());
         };
 
-        // SAFETY: `d2d_context` is bound to `target` and SwapChain `Present` runs on the owning UI thread.
+        // SAFETY: `d2d_context` is bound to `target` and SwapChain `Present(0, 0)` never blocks UI input.
         unsafe {
             self.d2d_context.SetTarget(target);
             self.d2d_context.BeginDraw();
@@ -349,7 +389,7 @@ impl D2dRenderer {
             self.d2d_context
                 .EndDraw(None, None)
                 .map_err(|err| format!("EndDraw failed: {err}"))?;
-            let _ = sc.Present(1, DXGI_PRESENT(0));
+            let _ = sc.Present(0, DXGI_PRESENT(0));
         }
         Ok(())
     }
@@ -393,6 +433,57 @@ impl D2dRenderer {
                 .map_err(|err| format!("EndDraw(offscreen) failed: {err}"))?;
 
             readback_bitmap(&self.d2d_context, &offscreen, self.width, self.height)
+        }
+    }
+
+    /// Benchmarks `frame_count` consecutive overlay frames on a reusable GPU target and returns `(avg_ms, max_ms)`.
+    pub fn benchmark_overlay_frames(
+        &self,
+        frame: &CapturedFrame,
+        state: &OverlayRenderState<'_>,
+        frame_count: usize,
+    ) -> Result<(f64, f64), String> {
+        // SAFETY: Allocates one reusable GPU target bitmap and times `frame_count` real `draw_overlay_scene` passes.
+        unsafe {
+            let target_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                ..Default::default()
+            };
+            let target = self
+                .d2d_context
+                .CreateBitmap(
+                    D2D_SIZE_U {
+                        width: self.width,
+                        height: self.height,
+                    },
+                    None,
+                    0,
+                    &target_props,
+                )
+                .map_err(|err| format!("CreateBitmap(bench) failed: {err}"))?;
+
+            self.d2d_context.SetTarget(&target);
+            let mut total_ms = 0.0_f64;
+            let mut max_ms = 0.0_f64;
+
+            for _ in 0..frame_count {
+                let t0 = Instant::now();
+                self.d2d_context.BeginDraw();
+                self.draw_overlay_scene(frame, state)?;
+                self.d2d_context
+                    .EndDraw(None, None)
+                    .map_err(|err| format!("EndDraw(bench) failed: {err}"))?;
+                let dt = t0.elapsed().as_secs_f64() * 1000.0;
+                total_ms += dt;
+                max_ms = max_ms.max(dt);
+            }
+            Ok((total_ms / frame_count.max(1) as f64, max_ms))
         }
     }
 
@@ -488,6 +579,21 @@ impl D2dRenderer {
         Ok((bgra, w, h))
     }
 
+    unsafe fn set_brush(&self, color: Color) {
+        // SAFETY: `self.solid_brush` is a valid cached brush owned by `self`.
+        unsafe {
+            self.solid_brush.SetColor(&color.to_d2d());
+        }
+    }
+
+    unsafe fn set_brush_alpha(&self, color: Color, alpha_mul: f32) {
+        // SAFETY: `self.solid_brush` is a valid cached brush owned by `self`.
+        unsafe {
+            self.solid_brush
+                .SetColor(&color.with_alpha(color.a * alpha_mul));
+        }
+    }
+
     unsafe fn draw_overlay_scene(
         &self,
         frame: &CapturedFrame,
@@ -514,94 +620,91 @@ impl D2dRenderer {
                 None,
             );
 
+            // Single full-screen scrim fill (no CPU geometry boolean operations).
+            self.set_brush_alpha(state.theme.scrim, state.scrim_alpha);
+            self.d2d_context
+                .FillRectangle(&full_rect, &self.solid_brush);
+
             let has_sel = state.sel_w >= 2.0 && state.sel_h >= 2.0;
-            let sel_rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: state.sel_x,
-                    top: state.sel_y,
-                    right: state.sel_x + state.sel_w,
-                    bottom: state.sel_y + state.sel_h,
-                },
-                radiusX: state.corner_radius,
-                radiusY: state.corner_radius,
-            };
-
-            // Dimmed scrim outside the selection (adapts seamlessly to window corner radius).
-            let scrim_brush = self
-                .d2d_context
-                .CreateSolidColorBrush(
-                    &state
-                        .theme
-                        .scrim
-                        .with_alpha(state.theme.scrim.a * state.scrim_alpha),
-                    None,
-                )
-                .map_err(|err| format!("CreateSolidColorBrush(scrim) failed: {err}"))?;
-
             if has_sel {
-                let full_geo = self
-                    .d2d_factory
-                    .CreateRectangleGeometry(&full_rect)
-                    .map_err(|err| format!("CreateRectangleGeometry failed: {err}"))?;
-                let sel_geo = self
-                    .d2d_factory
-                    .CreateRoundedRectangleGeometry(&sel_rr)
-                    .map_err(|err| format!("CreateRoundedRectangleGeometry failed: {err}"))?;
-                let path_geo = self
-                    .d2d_factory
-                    .CreatePathGeometry()
-                    .map_err(|err| format!("CreatePathGeometry failed: {err}"))?;
-                let sink = path_geo
-                    .Open()
-                    .map_err(|err| format!("PathGeometry Open failed: {err}"))?;
-                full_geo
-                    .CombineWithGeometry(&sel_geo, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)
-                    .map_err(|err| format!("CombineWithGeometry failed: {err}"))?;
-                sink.Close()
-                    .map_err(|err| format!("GeometrySink Close failed: {err}"))?;
-                self.d2d_context.FillGeometry(&path_geo, &scrim_brush, None);
-            } else {
-                self.d2d_context.FillRectangle(&full_rect, &scrim_brush);
-            }
-
-            if has_sel {
-                // Clip annotations cleanly to the rounded selection region.
-                let sel_geo = self
-                    .d2d_factory
-                    .CreateRoundedRectangleGeometry(&sel_rr)
-                    .map_err(|err| format!("CreateRoundedRectangleGeometry(clip) failed: {err}"))?;
-                let clip_layer = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: sel_rr.rect,
-                    geometricMask: core::mem::ManuallyDrop::new(Some(
-                        sel_geo
-                            .cast::<ID2D1Geometry>()
-                            .map_err(|e| format!("{e}"))?,
-                    )),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    ..Default::default()
+                let sel_rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: state.sel_x,
+                        top: state.sel_y,
+                        right: state.sel_x + state.sel_w,
+                        bottom: state.sel_y + state.sel_h,
+                    },
+                    radiusX: state.corner_radius,
+                    radiusY: state.corner_radius,
                 };
-                self.d2d_context.PushLayer(&clip_layer, None);
-                for item in &state.annotations.items {
-                    self.draw_annotation(frame, item)?;
-                }
-                if let Some(ref draft) = state.annotations.draft {
-                    self.draw_annotation(frame, draft)?;
-                }
-                if let Some((tx, ty, text)) = state.text_editing {
-                    self.draw_live_text_box(
-                        tx,
-                        ty,
-                        text,
-                        state.annotations.current_color(),
-                        state.scale,
-                    )?;
-                }
-                self.d2d_context.PopLayer();
-                core::mem::ManuallyDrop::into_inner(clip_layer.geometricMask);
 
-                // Crisp selection ring + subtle inner contrast outline.
+                // Punch out crisp rounded selection directly with the cached 1:1 desktop bitmap brush.
+                self.d2d_context
+                    .FillRoundedRectangle(&sel_rr, &self.desktop_brush);
+
+                let has_annotations = !state.annotations.items.is_empty()
+                    || state.annotations.draft.is_some()
+                    || state.text_editing.is_some();
+                if has_annotations {
+                    if state.corner_radius > 0.5 {
+                        let sel_geo = self
+                            .d2d_factory
+                            .CreateRoundedRectangleGeometry(&sel_rr)
+                            .map_err(|err| {
+                                format!("CreateRoundedRectangleGeometry(clip) failed: {err}")
+                            })?;
+                        let clip_layer = D2D1_LAYER_PARAMETERS1 {
+                            contentBounds: sel_rr.rect,
+                            geometricMask: core::mem::ManuallyDrop::new(Some(
+                                sel_geo
+                                    .cast::<ID2D1Geometry>()
+                                    .map_err(|e| format!("{e}"))?,
+                            )),
+                            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            maskTransform: Matrix3x2::identity(),
+                            opacity: 1.0,
+                            ..Default::default()
+                        };
+                        self.d2d_context.PushLayer(&clip_layer, None);
+                        for item in &state.annotations.items {
+                            self.draw_annotation(frame, item)?;
+                        }
+                        if let Some(ref draft) = state.annotations.draft {
+                            self.draw_annotation(frame, draft)?;
+                        }
+                        if let Some((tx, ty, text)) = state.text_editing {
+                            self.draw_live_text_box(
+                                tx,
+                                ty,
+                                text,
+                                state.annotations.current_color(),
+                                state.scale,
+                            )?;
+                        }
+                        self.d2d_context.PopLayer();
+                        core::mem::ManuallyDrop::into_inner(clip_layer.geometricMask);
+                    } else {
+                        self.d2d_context
+                            .PushAxisAlignedClip(&sel_rr.rect, D2D1_ANTIALIAS_MODE_ALIASED);
+                        for item in &state.annotations.items {
+                            self.draw_annotation(frame, item)?;
+                        }
+                        if let Some(ref draft) = state.annotations.draft {
+                            self.draw_annotation(frame, draft)?;
+                        }
+                        if let Some((tx, ty, text)) = state.text_editing {
+                            self.draw_live_text_box(
+                                tx,
+                                ty,
+                                text,
+                                state.annotations.current_color(),
+                                state.scale,
+                            )?;
+                        }
+                        self.d2d_context.PopAxisAlignedClip();
+                    }
+                }
+
                 let outer_ring = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: state.sel_x - 0.5,
@@ -620,25 +723,22 @@ impl D2dRenderer {
                         0.0
                     },
                 };
-                let sel_brush = self
-                    .d2d_context
-                    .CreateSolidColorBrush(&state.theme.selection_border.to_d2d(), None)
-                    .map_err(|err| format!("CreateSolidColorBrush(sel) failed: {err}"))?;
+                self.set_brush(state.theme.selection_border);
                 self.d2d_context
-                    .DrawRoundedRectangle(&outer_ring, &sel_brush, 2.0, None);
+                    .DrawRoundedRectangle(&outer_ring, &self.solid_brush, 2.0, None);
 
                 if state.show_handles {
-                    self.draw_selection_handles(state)?;
+                    self.draw_selection_handles(state);
                 }
 
-                self.draw_dimension_badge(state)?;
+                self.draw_dimension_badge(state);
             }
 
             if state.show_toolbar
                 && state.toolbar_alpha > 0.02
                 && let Some(layout) = state.toolbar_layout
             {
-                self.draw_toolbar(state, layout)?;
+                self.draw_toolbar(state, layout);
             }
 
             if state.show_loupe {
@@ -648,7 +748,7 @@ impl D2dRenderer {
         Ok(())
     }
 
-    unsafe fn draw_selection_handles(&self, state: &OverlayRenderState<'_>) -> Result<(), String> {
+    unsafe fn draw_selection_handles(&self, state: &OverlayRenderState<'_>) {
         let s = state.scale.max(1.0);
         let r = 4.5 * s;
         let x0 = state.sel_x;
@@ -670,20 +770,8 @@ impl D2dRenderer {
 
         // SAFETY: Called within active `BeginDraw`/`EndDraw`.
         unsafe {
-            let shadow = self
-                .d2d_context
-                .CreateSolidColorBrush(&state.theme.shadow_contact.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-            let fill = self
-                .d2d_context
-                .CreateSolidColorBrush(&state.theme.handle_fill.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-            let stroke = self
-                .d2d_context
-                .CreateSolidColorBrush(&state.theme.handle_stroke.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-
             for (cx, cy) in pts {
+                self.set_brush(state.theme.shadow_contact);
                 let sh_e = D2D1_ELLIPSE {
                     point: Vector2 {
                         X: cx,
@@ -692,21 +780,23 @@ impl D2dRenderer {
                     radiusX: r + 0.8 * s,
                     radiusY: r + 0.8 * s,
                 };
-                self.d2d_context.FillEllipse(&sh_e, &shadow);
+                self.d2d_context.FillEllipse(&sh_e, &self.solid_brush);
 
                 let e = D2D1_ELLIPSE {
                     point: Vector2 { X: cx, Y: cy },
                     radiusX: r,
                     radiusY: r,
                 };
-                self.d2d_context.FillEllipse(&e, &fill);
-                self.d2d_context.DrawEllipse(&e, &stroke, 1.6 * s, None);
+                self.set_brush(state.theme.handle_fill);
+                self.d2d_context.FillEllipse(&e, &self.solid_brush);
+                self.set_brush(state.theme.handle_stroke);
+                self.d2d_context
+                    .DrawEllipse(&e, &self.solid_brush, 1.6 * s, None);
             }
         }
-        Ok(())
     }
 
-    unsafe fn draw_dimension_badge(&self, state: &OverlayRenderState<'_>) -> Result<(), String> {
+    unsafe fn draw_dimension_badge(&self, state: &OverlayRenderState<'_>) {
         let s = state.scale.max(1.0);
         let w_px = state.sel_w.round().max(1.0) as i32;
         let h_px = state.sel_h.round().max(1.0) as i32;
@@ -740,34 +830,23 @@ impl D2dRenderer {
 
         // SAFETY: Called within active `BeginDraw`/`EndDraw`.
         unsafe {
-            let bg = self
-                .d2d_context
-                .CreateSolidColorBrush(&state.theme.badge_bg.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-            let border = self
-                .d2d_context
-                .CreateSolidColorBrush(&state.theme.badge_border.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-            let fg = self
-                .d2d_context
-                .CreateSolidColorBrush(&state.theme.badge_text.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-
-            self.d2d_context.FillRoundedRectangle(&rr, &bg);
+            self.set_brush(state.theme.badge_bg);
             self.d2d_context
-                .DrawRoundedRectangle(&rr, &border, 1.0, None);
-
+                .FillRoundedRectangle(&rr, &self.solid_brush);
+            self.set_brush(state.theme.badge_border);
+            self.d2d_context
+                .DrawRoundedRectangle(&rr, &self.solid_brush, 1.0, None);
+            self.set_brush(state.theme.badge_text);
             let wide: Vec<u16> = text.encode_utf16().collect();
             self.d2d_context.DrawText(
                 &wide,
                 &self.font_badge,
                 &rr.rect,
-                &fg,
+                &self.solid_brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
         }
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -781,7 +860,7 @@ impl D2dRenderer {
         radius: f32,
         alpha: f32,
         scale: f32,
-    ) -> Result<(), String> {
+    ) {
         let rect = D2D_RECT_F {
             left: x,
             top: y,
@@ -794,9 +873,8 @@ impl D2dRenderer {
             radiusY: radius,
         };
 
-        // SAFETY: Draws dual-layer soft shadows, blurred backdrop clipped to `rr`, top sheen, and 1px border.
+        // SAFETY: Draws dual-layer soft shadows and frosted glass using cached brushes with zero allocations.
         unsafe {
-            // Ambient + contact drop shadows.
             let ambient_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: x - 2.0 * scale,
@@ -807,17 +885,9 @@ impl D2dRenderer {
                 radiusX: radius + 2.0 * scale,
                 radiusY: radius + 2.0 * scale,
             };
-            let ambient_br = self
-                .d2d_context
-                .CreateSolidColorBrush(
-                    &theme
-                        .shadow_ambient
-                        .with_alpha(theme.shadow_ambient.a * alpha),
-                    None,
-                )
-                .map_err(|e| format!("{e}"))?;
+            self.set_brush_alpha(theme.shadow_ambient, alpha);
             self.d2d_context
-                .FillRoundedRectangle(&ambient_rr, &ambient_br);
+                .FillRoundedRectangle(&ambient_rr, &self.solid_brush);
 
             let contact_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -829,60 +899,20 @@ impl D2dRenderer {
                 radiusX: radius,
                 radiusY: radius,
             };
-            let contact_br = self
-                .d2d_context
-                .CreateSolidColorBrush(
-                    &theme
-                        .shadow_contact
-                        .with_alpha(theme.shadow_contact.a * alpha),
-                    None,
-                )
-                .map_err(|e| format!("{e}"))?;
+            self.set_brush_alpha(theme.shadow_contact, alpha);
             self.d2d_context
-                .FillRoundedRectangle(&contact_rr, &contact_br);
+                .FillRoundedRectangle(&contact_rr, &self.solid_brush);
 
-            // Clipped frosted backdrop from pre-blurred desktop bitmap.
-            let geo = self
-                .d2d_factory
-                .CreateRoundedRectangleGeometry(&rr)
-                .map_err(|e| format!("{e}"))?;
-            let layer = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: rect,
-                geometricMask: core::mem::ManuallyDrop::new(Some(
-                    geo.cast::<ID2D1Geometry>().map_err(|e| format!("{e}"))?,
-                )),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: Matrix3x2::identity(),
-                opacity: alpha,
-                ..Default::default()
-            };
-            self.d2d_context.PushLayer(&layer, None);
-            self.d2d_context.DrawBitmap(
-                &self.blurred_bmp,
-                Some(&rect),
-                1.0,
-                D2D1_INTERPOLATION_MODE_LINEAR,
-                Some(&rect),
-                None,
-            );
-            let tint_br = self
-                .d2d_context
-                .CreateSolidColorBrush(&theme.glass_tint.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-            self.d2d_context.FillRectangle(&rect, &tint_br);
+            // Real frosted backdrop in a single FillRoundedRectangle call (zero PushLayer!).
+            self.blurred_brush.SetOpacity(alpha);
+            self.d2d_context
+                .FillRoundedRectangle(&rr, &self.blurred_brush);
 
-            // Micro-skeuomorphic vertical sheen gradient.
-            let sheen_brush = self.create_vertical_gradient(
-                y,
-                y + h,
-                theme.glass_top_sheen,
-                theme.glass_bottom_tint,
-            )?;
-            self.d2d_context.FillRectangle(&rect, &sheen_brush);
-            self.d2d_context.PopLayer();
-            core::mem::ManuallyDrop::into_inner(layer.geometricMask);
+            self.set_brush_alpha(theme.glass_tint, alpha);
+            self.d2d_context
+                .FillRoundedRectangle(&rr, &self.solid_brush);
 
-            // Top 1px inner specular highlight + outer hairline border.
+            // Subtle micro-skeuomorphic top highlight band.
             let inner_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: x + 1.0,
@@ -893,36 +923,17 @@ impl D2dRenderer {
                 radiusX: (radius - 1.0).max(1.0),
                 radiusY: (radius - 1.0).max(1.0),
             };
-            let hi_br = self
-                .d2d_context
-                .CreateSolidColorBrush(
-                    &theme
-                        .glass_inner_highlight
-                        .with_alpha(theme.glass_inner_highlight.a * alpha),
-                    None,
-                )
-                .map_err(|e| format!("{e}"))?;
+            self.set_brush_alpha(theme.glass_inner_highlight, alpha);
             self.d2d_context
-                .DrawRoundedRectangle(&inner_rr, &hi_br, 1.0, None);
+                .DrawRoundedRectangle(&inner_rr, &self.solid_brush, 1.0, None);
 
-            let border_br = self
-                .d2d_context
-                .CreateSolidColorBrush(
-                    &theme.glass_border.with_alpha(theme.glass_border.a * alpha),
-                    None,
-                )
-                .map_err(|e| format!("{e}"))?;
+            self.set_brush_alpha(theme.glass_border, alpha);
             self.d2d_context
-                .DrawRoundedRectangle(&rr, &border_br, 1.0, None);
+                .DrawRoundedRectangle(&rr, &self.solid_brush, 1.0, None);
         }
-        Ok(())
     }
 
-    unsafe fn draw_toolbar(
-        &self,
-        state: &OverlayRenderState<'_>,
-        layout: &ToolbarLayout,
-    ) -> Result<(), String> {
+    unsafe fn draw_toolbar(&self, state: &OverlayRenderState<'_>, layout: &ToolbarLayout) {
         let s = state.scale.max(1.0);
         let dy = state.toolbar_y_offset;
         let alpha = state.toolbar_alpha.clamp(0.0, 1.0);
@@ -938,18 +949,7 @@ impl D2dRenderer {
                 layout.bar_radius,
                 alpha,
                 s,
-            )?;
-
-            let divider_br = self
-                .d2d_context
-                .CreateSolidColorBrush(
-                    &state
-                        .theme
-                        .divider
-                        .with_alpha(state.theme.divider.a * alpha),
-                    None,
-                )
-                .map_err(|e| format!("{e}"))?;
+            );
 
             for btn in &layout.buttons {
                 let by = btn.y + dy;
@@ -978,74 +978,44 @@ impl D2dRenderer {
                 }
 
                 if btn.id == ToolbarButtonId::CopyConfirm {
-                    let top = if is_hovered {
-                        Color::rgba8(70, 218, 108, alpha)
+                    let fill_c = if is_hovered {
+                        Color::rgba8(64, 212, 102, 1.0)
                     } else {
-                        Color::rgba8(
-                            (state.theme.confirm_top.r * 255.0) as u8,
-                            (state.theme.confirm_top.g * 255.0) as u8,
-                            (state.theme.confirm_top.b * 255.0) as u8,
-                            alpha,
-                        )
+                        state.theme.confirm_bottom
                     };
-                    let bot = Color::rgba8(
-                        (state.theme.confirm_bottom.r * 255.0) as u8,
-                        (state.theme.confirm_bottom.g * 255.0) as u8,
-                        (state.theme.confirm_bottom.b * 255.0) as u8,
-                        alpha,
-                    );
-                    let grad = self.create_vertical_gradient(
-                        btn_rr.rect.top,
-                        btn_rr.rect.bottom,
-                        top,
-                        bot,
-                    )?;
-                    self.d2d_context.FillRoundedRectangle(&btn_rr, &grad);
-                    icon_color = Color::rgba8(255, 255, 255, alpha);
+                    self.set_brush_alpha(fill_c, alpha);
+                    self.d2d_context
+                        .FillRoundedRectangle(&btn_rr, &self.solid_brush);
+                    self.set_brush_alpha(Color::rgba8(255, 255, 255, 0.32), alpha);
+                    self.d2d_context
+                        .DrawRoundedRectangle(&btn_rr, &self.solid_brush, 1.0, None);
+                    icon_color = Color::rgba8(255, 255, 255, 1.0);
                 } else if is_tool_active {
-                    let grad = self.create_vertical_gradient(
-                        btn_rr.rect.top,
-                        btn_rr.rect.bottom,
-                        Color::rgba8(
-                            (state.theme.btn_active_top.r * 255.0) as u8,
-                            (state.theme.btn_active_top.g * 255.0) as u8,
-                            (state.theme.btn_active_top.b * 255.0) as u8,
-                            alpha,
-                        ),
-                        Color::rgba8(
-                            (state.theme.btn_active_bottom.r * 255.0) as u8,
-                            (state.theme.btn_active_bottom.g * 255.0) as u8,
-                            (state.theme.btn_active_bottom.b * 255.0) as u8,
-                            alpha,
-                        ),
-                    )?;
-                    self.d2d_context.FillRoundedRectangle(&btn_rr, &grad);
-                    icon_color = Color::rgba8(255, 255, 255, alpha);
+                    self.set_brush_alpha(state.theme.btn_active_top, alpha);
+                    self.d2d_context
+                        .FillRoundedRectangle(&btn_rr, &self.solid_brush);
+                    self.set_brush_alpha(Color::rgba8(255, 255, 255, 0.28), alpha);
+                    self.d2d_context
+                        .DrawRoundedRectangle(&btn_rr, &self.solid_brush, 1.0, None);
+                    icon_color = Color::rgba8(255, 255, 255, 1.0);
                 } else if is_hovered {
-                    let grad = self.create_vertical_gradient(
-                        btn_rr.rect.top,
-                        btn_rr.rect.bottom,
-                        state.theme.btn_hover_top,
-                        state.theme.btn_hover_bottom,
-                    )?;
-                    self.d2d_context.FillRoundedRectangle(&btn_rr, &grad);
+                    self.set_brush_alpha(state.theme.btn_hover_top, alpha);
+                    self.d2d_context
+                        .FillRoundedRectangle(&btn_rr, &self.solid_brush);
                 }
 
-                let icon_br = self
-                    .d2d_context
-                    .CreateSolidColorBrush(&icon_color.with_alpha(icon_color.a * alpha), None)
-                    .map_err(|e| format!("{e}"))?;
+                self.set_brush_alpha(icon_color, alpha);
                 self.draw_toolbar_icon(
                     btn.id,
                     btn.x + btn.w * 0.5,
                     by + btn.h * 0.5 + press_offset,
                     8.0 * s,
-                    &icon_br,
                     s,
                 );
 
                 if btn.is_divider_after {
                     let dx = btn.x + btn.w + 6.0 * s;
+                    self.set_brush_alpha(state.theme.divider, alpha);
                     self.d2d_context.DrawLine(
                         Vector2 {
                             X: dx,
@@ -1055,7 +1025,7 @@ impl D2dRenderer {
                             X: dx,
                             Y: by + btn.h - 6.0 * s,
                         },
-                        &divider_br,
+                        &self.solid_brush,
                         1.0,
                         None,
                     );
@@ -1072,7 +1042,7 @@ impl D2dRenderer {
                     prop.radius,
                     alpha,
                     s,
-                )?;
+                );
 
                 for &(weight, wx, wy, ww, wh) in &prop.weights {
                     let is_active = state.annotations.weight == weight;
@@ -1089,21 +1059,13 @@ impl D2dRenderer {
                         radiusY: 6.5 * s,
                     };
                     if is_active {
-                        let grad = self.create_vertical_gradient(
-                            wrr.rect.top,
-                            wrr.rect.bottom,
-                            state.theme.btn_active_top,
-                            state.theme.btn_active_bottom,
-                        )?;
-                        self.d2d_context.FillRoundedRectangle(&wrr, &grad);
+                        self.set_brush_alpha(state.theme.btn_active_top, alpha);
+                        self.d2d_context
+                            .FillRoundedRectangle(&wrr, &self.solid_brush);
                     } else if is_hovered {
-                        let grad = self.create_vertical_gradient(
-                            wrr.rect.top,
-                            wrr.rect.bottom,
-                            state.theme.btn_hover_top,
-                            state.theme.btn_hover_bottom,
-                        )?;
-                        self.d2d_context.FillRoundedRectangle(&wrr, &grad);
+                        self.set_brush_alpha(state.theme.btn_hover_top, alpha);
+                        self.d2d_context
+                            .FillRoundedRectangle(&wrr, &self.solid_brush);
                     }
 
                     let dot_r = match weight {
@@ -1112,14 +1074,11 @@ impl D2dRenderer {
                         StrokeWeight::Thick => 5.2 * s,
                     };
                     let dot_color = if is_active {
-                        Color::rgba8(255, 255, 255, alpha)
+                        Color::rgba8(255, 255, 255, 1.0)
                     } else {
                         state.theme.icon_primary
                     };
-                    let dot_br = self
-                        .d2d_context
-                        .CreateSolidColorBrush(&dot_color.with_alpha(dot_color.a * alpha), None)
-                        .map_err(|e| format!("{e}"))?;
+                    self.set_brush_alpha(dot_color, alpha);
                     let dot = D2D1_ELLIPSE {
                         point: Vector2 {
                             X: wx + ww * 0.5,
@@ -1128,10 +1087,11 @@ impl D2dRenderer {
                         radiusX: dot_r,
                         radiusY: dot_r,
                     };
-                    self.d2d_context.FillEllipse(&dot, &dot_br);
+                    self.d2d_context.FillEllipse(&dot, &self.solid_brush);
                 }
 
                 let div_x = prop.x + 98.0 * s;
+                self.set_brush_alpha(state.theme.divider, alpha);
                 self.d2d_context.DrawLine(
                     Vector2 {
                         X: div_x,
@@ -1141,51 +1101,38 @@ impl D2dRenderer {
                         X: div_x,
                         Y: prop.y + dy + prop.h - 8.0 * s,
                     },
-                    &divider_br,
+                    &self.solid_brush,
                     1.0,
                     None,
                 );
 
-                let ring_br = self
-                    .d2d_context
-                    .CreateSolidColorBrush(&state.theme.handle_fill.with_alpha(alpha), None)
-                    .map_err(|e| format!("{e}"))?;
                 for &(idx, cx, cy, r) in &prop.swatches {
                     let c = ANNOTATION_PALETTE[idx];
-                    let sw_br = self
-                        .d2d_context
-                        .CreateSolidColorBrush(&c.with_alpha(alpha), None)
-                        .map_err(|e| format!("{e}"))?;
+                    self.set_brush_alpha(c, alpha);
                     let e = D2D1_ELLIPSE {
                         point: Vector2 { X: cx, Y: cy + dy },
                         radiusX: r,
                         radiusY: r,
                     };
-                    self.d2d_context.FillEllipse(&e, &sw_br);
+                    self.d2d_context.FillEllipse(&e, &self.solid_brush);
                     if idx == state.annotations.color_index {
+                        self.set_brush_alpha(state.theme.handle_fill, alpha);
                         let ring = D2D1_ELLIPSE {
                             point: Vector2 { X: cx, Y: cy + dy },
                             radiusX: r + 2.5 * s,
                             radiusY: r + 2.5 * s,
                         };
-                        self.d2d_context.DrawEllipse(&ring, &ring_br, 1.8 * s, None);
+                        self.d2d_context
+                            .DrawEllipse(&ring, &self.solid_brush, 1.8 * s, None);
                     }
                 }
             }
         }
-        Ok(())
     }
 
-    unsafe fn draw_toolbar_icon(
-        &self,
-        id: ToolbarButtonId,
-        cx: f32,
-        cy: f32,
-        r: f32,
-        brush: &ID2D1SolidColorBrush,
-        scale: f32,
-    ) {
+    unsafe fn draw_toolbar_icon(&self, id: ToolbarButtonId, cx: f32, cy: f32, r: f32, scale: f32) {
         let lw = 1.8 * scale;
+        let brush = &self.solid_brush;
         // SAFETY: Called within active `BeginDraw`/`EndDraw`.
         unsafe {
             match id {
@@ -1606,7 +1553,7 @@ impl D2dRenderer {
                 12.0 * s,
                 1.0,
                 s,
-            )?;
+            );
 
             let cx_px = state.cursor_local_x.round() as i32;
             let cy_px = state.cursor_local_y.round() as i32;
@@ -1623,28 +1570,8 @@ impl D2dRenderer {
                 bottom: loupe.grid_y + loupe.grid_size,
             };
 
-            let grid_rr = D2D1_ROUNDED_RECT {
-                rect: dst_rect,
-                radiusX: 7.0 * s,
-                radiusY: 7.0 * s,
-            };
-            let clip_geo = self
-                .d2d_factory
-                .CreateRoundedRectangleGeometry(&grid_rr)
-                .map_err(|e| format!("{e}"))?;
-            let layer = D2D1_LAYER_PARAMETERS1 {
-                contentBounds: dst_rect,
-                geometricMask: core::mem::ManuallyDrop::new(Some(
-                    clip_geo
-                        .cast::<ID2D1Geometry>()
-                        .map_err(|e| format!("{e}"))?,
-                )),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: Matrix3x2::identity(),
-                opacity: 1.0,
-                ..Default::default()
-            };
-            self.d2d_context.PushLayer(&layer, None);
+            self.d2d_context
+                .PushAxisAlignedClip(&dst_rect, D2D1_ANTIALIAS_MODE_ALIASED);
             self.d2d_context.DrawBitmap(
                 &self.desktop_bmp,
                 Some(&dst_rect),
@@ -1654,11 +1581,7 @@ impl D2dRenderer {
                 None,
             );
 
-            // Subtle pixel grid + highlighted center pixel.
-            let grid_br = self
-                .d2d_context
-                .CreateSolidColorBrush(&Color::rgba8(128, 134, 148, 0.24).to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
+            self.set_brush(Color::rgba8(128, 134, 148, 0.24));
             for i in 1..11 {
                 let offset = i as f32 * loupe.cell_size;
                 self.d2d_context.DrawLine(
@@ -1670,7 +1593,7 @@ impl D2dRenderer {
                         X: loupe.grid_x + offset,
                         Y: loupe.grid_y + loupe.grid_size,
                     },
-                    &grid_br,
+                    &self.solid_brush,
                     1.0,
                     None,
                 );
@@ -1683,13 +1606,12 @@ impl D2dRenderer {
                         X: loupe.grid_x + loupe.grid_size,
                         Y: loupe.grid_y + offset,
                     },
-                    &grid_br,
+                    &self.solid_brush,
                     1.0,
                     None,
                 );
             }
-            self.d2d_context.PopLayer();
-            core::mem::ManuallyDrop::into_inner(layer.geometricMask);
+            self.d2d_context.PopAxisAlignedClip();
 
             let center_rect = D2D_RECT_F {
                 left: loupe.grid_x + 5.0 * loupe.cell_size,
@@ -1697,21 +1619,15 @@ impl D2dRenderer {
                 right: loupe.grid_x + 6.0 * loupe.cell_size,
                 bottom: loupe.grid_y + 6.0 * loupe.cell_size,
             };
-            let accent_br = self
-                .d2d_context
-                .CreateSolidColorBrush(&state.theme.accent.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
+            self.set_brush(state.theme.accent);
             self.d2d_context
-                .DrawRectangle(&center_rect, &accent_br, 1.5, None);
+                .DrawRectangle(&center_rect, &self.solid_brush, 1.5, None);
 
             let px = frame.sample_bgra(frame.bounds.x + cx_px, frame.bounds.y + cy_px);
             let hex = format_hex_bgra(px);
             let info_text = format!("{hex}  ({cx_px}, {cy_px})");
             let wide: Vec<u16> = info_text.encode_utf16().collect();
-            let fg = self
-                .d2d_context
-                .CreateSolidColorBrush(&state.theme.icon_primary.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
+            self.set_brush(state.theme.icon_primary);
             let text_rect = D2D_RECT_F {
                 left: loupe.x + 4.0 * s,
                 top: loupe.grid_y + loupe.grid_size + 4.0 * s,
@@ -1722,7 +1638,7 @@ impl D2dRenderer {
                 &wide,
                 &self.font_badge,
                 &text_rect,
-                &fg,
+                &self.solid_brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
@@ -1735,7 +1651,7 @@ impl D2dRenderer {
         frame: &CapturedFrame,
         item: &Annotation,
     ) -> Result<(), String> {
-        // SAFETY: Called within active `BeginDraw`/`EndDraw`.
+        // SAFETY: Called within active `BeginDraw`/`EndDraw`, reusing `self.solid_brush`.
         unsafe {
             match item {
                 Annotation::Rect {
@@ -1746,10 +1662,7 @@ impl D2dRenderer {
                     color,
                     stroke_width,
                 } => {
-                    let br = self
-                        .d2d_context
-                        .CreateSolidColorBrush(&color.to_d2d(), None)
-                        .map_err(|e| format!("{e}"))?;
+                    self.set_brush(*color);
                     let rr = D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
                             left: x0.min(*x1),
@@ -1760,8 +1673,12 @@ impl D2dRenderer {
                         radiusX: 4.0,
                         radiusY: 4.0,
                     };
-                    self.d2d_context
-                        .DrawRoundedRectangle(&rr, &br, *stroke_width, None);
+                    self.d2d_context.DrawRoundedRectangle(
+                        &rr,
+                        &self.solid_brush,
+                        *stroke_width,
+                        None,
+                    );
                 }
                 Annotation::Ellipse {
                     x0,
@@ -1771,10 +1688,7 @@ impl D2dRenderer {
                     color,
                     stroke_width,
                 } => {
-                    let br = self
-                        .d2d_context
-                        .CreateSolidColorBrush(&color.to_d2d(), None)
-                        .map_err(|e| format!("{e}"))?;
+                    self.set_brush(*color);
                     let e = D2D1_ELLIPSE {
                         point: Vector2 {
                             X: (x0 + x1) * 0.5,
@@ -1783,7 +1697,8 @@ impl D2dRenderer {
                         radiusX: (x1 - x0).abs() * 0.5,
                         radiusY: (y1 - y0).abs() * 0.5,
                     };
-                    self.d2d_context.DrawEllipse(&e, &br, *stroke_width, None);
+                    self.d2d_context
+                        .DrawEllipse(&e, &self.solid_brush, *stroke_width, None);
                 }
                 Annotation::Arrow {
                     x0,
@@ -1793,10 +1708,7 @@ impl D2dRenderer {
                     color,
                     stroke_width,
                 } => {
-                    let br = self
-                        .d2d_context
-                        .CreateSolidColorBrush(&color.to_d2d(), None)
-                        .map_err(|e| format!("{e}"))?;
+                    self.set_brush(*color);
                     let dx = x1 - x0;
                     let dy = y1 - y0;
                     let len = (dx * dx + dy * dy).sqrt().max(1.0);
@@ -1816,7 +1728,7 @@ impl D2dRenderer {
                             X: shaft_end_x,
                             Y: shaft_end_y,
                         },
-                        &br,
+                        &self.solid_brush,
                         *stroke_width,
                         &self.stroke_round,
                     );
@@ -1841,7 +1753,8 @@ impl D2dRenderer {
                     });
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                     sink.Close().map_err(|e| format!("{e}"))?;
-                    self.d2d_context.FillGeometry(&path, &br, None);
+                    self.d2d_context
+                        .FillGeometry(&path, &self.solid_brush, None);
                 }
                 Annotation::Pen {
                     points,
@@ -1849,10 +1762,7 @@ impl D2dRenderer {
                     stroke_width,
                 } => {
                     if points.len() >= 2 {
-                        let br = self
-                            .d2d_context
-                            .CreateSolidColorBrush(&color.to_d2d(), None)
-                            .map_err(|e| format!("{e}"))?;
+                        self.set_brush(*color);
                         for pair in points.windows(2) {
                             self.d2d_context.DrawLine(
                                 Vector2 {
@@ -1863,7 +1773,7 @@ impl D2dRenderer {
                                     X: pair[1].x,
                                     Y: pair[1].y,
                                 },
-                                &br,
+                                &self.solid_brush,
                                 *stroke_width,
                                 &self.stroke_round,
                             );
@@ -1891,20 +1801,15 @@ impl D2dRenderer {
                             let sx = frame.bounds.x + ((px + cell_r) * 0.5) as i32;
                             let sy = frame.bounds.y + ((py + cell_b) * 0.5) as i32;
                             let bgra = frame.sample_bgra(sx, sy);
-                            let br = self
-                                .d2d_context
-                                .CreateSolidColorBrush(
-                                    &Color::rgba8(bgra[2], bgra[1], bgra[0], 1.0).to_d2d(),
-                                    None,
-                                )
-                                .map_err(|e| format!("{e}"))?;
+                            self.set_brush(Color::rgba8(bgra[2], bgra[1], bgra[0], 1.0));
                             let cell_rect = D2D_RECT_F {
                                 left: px,
                                 top: py,
                                 right: cell_r,
                                 bottom: cell_b,
                             };
-                            self.d2d_context.FillRectangle(&cell_rect, &br);
+                            self.d2d_context
+                                .FillRectangle(&cell_rect, &self.solid_brush);
                             px += step;
                         }
                         py += step;
@@ -1917,21 +1822,16 @@ impl D2dRenderer {
                     color,
                     radius,
                 } => {
-                    let fill = self
-                        .d2d_context
-                        .CreateSolidColorBrush(&color.to_d2d(), None)
-                        .map_err(|e| format!("{e}"))?;
-                    let border = self
-                        .d2d_context
-                        .CreateSolidColorBrush(&Color::rgba8(255, 255, 255, 0.96).to_d2d(), None)
-                        .map_err(|e| format!("{e}"))?;
                     let e = D2D1_ELLIPSE {
                         point: Vector2 { X: *x, Y: *y },
                         radiusX: *radius,
                         radiusY: *radius,
                     };
-                    self.d2d_context.FillEllipse(&e, &fill);
-                    self.d2d_context.DrawEllipse(&e, &border, 1.8, None);
+                    self.set_brush(*color);
+                    self.d2d_context.FillEllipse(&e, &self.solid_brush);
+                    self.set_brush(Color::rgba8(255, 255, 255, 0.96));
+                    self.d2d_context
+                        .DrawEllipse(&e, &self.solid_brush, 1.8, None);
 
                     let label = index.to_string();
                     let wide: Vec<u16> = label.encode_utf16().collect();
@@ -1945,7 +1845,7 @@ impl D2dRenderer {
                         &wide,
                         &self.font_step,
                         &rect,
-                        &border,
+                        &self.solid_brush,
                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                     );
@@ -1957,10 +1857,7 @@ impl D2dRenderer {
                     color,
                     font_size,
                 } => {
-                    let br = self
-                        .d2d_context
-                        .CreateSolidColorBrush(&color.to_d2d(), None)
-                        .map_err(|e| format!("{e}"))?;
+                    self.set_brush(*color);
                     let wide: Vec<u16> = text.encode_utf16().collect();
                     let fmt = self.create_text_format(*font_size)?;
                     let rect = D2D_RECT_F {
@@ -1973,7 +1870,7 @@ impl D2dRenderer {
                         &wide,
                         &fmt,
                         &rect,
-                        &br,
+                        &self.solid_brush,
                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                     );
@@ -2006,21 +1903,12 @@ impl D2dRenderer {
         };
         // SAFETY: Called within active `BeginDraw`/`EndDraw`.
         unsafe {
-            let bg = self
-                .d2d_context
-                .CreateSolidColorBrush(&Color::rgba8(20, 22, 28, 0.55).to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-            let border = self
-                .d2d_context
-                .CreateSolidColorBrush(&Color::rgba8(255, 255, 255, 0.72).to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-            let fg = self
-                .d2d_context
-                .CreateSolidColorBrush(&color.to_d2d(), None)
-                .map_err(|e| format!("{e}"))?;
-            self.d2d_context.FillRoundedRectangle(&rr, &bg);
+            self.set_brush(Color::rgba8(20, 22, 28, 0.55));
             self.d2d_context
-                .DrawRoundedRectangle(&rr, &border, 1.2, None);
+                .FillRoundedRectangle(&rr, &self.solid_brush);
+            self.set_brush(Color::rgba8(255, 255, 255, 0.72));
+            self.d2d_context
+                .DrawRoundedRectangle(&rr, &self.solid_brush, 1.2, None);
 
             let display = if text.is_empty() {
                 "|".to_owned()
@@ -2034,11 +1922,12 @@ impl D2dRenderer {
                 right: x + box_w + 400.0,
                 bottom: y + box_h,
             };
+            self.set_brush(color);
             self.d2d_context.DrawText(
                 &wide,
                 &self.font_text,
                 &rect,
-                &fg,
+                &self.solid_brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
@@ -2065,49 +1954,35 @@ impl D2dRenderer {
                 .map_err(|e| format!("{e}"))
         }
     }
-
-    unsafe fn create_vertical_gradient(
-        &self,
-        y0: f32,
-        y1: f32,
-        top: Color,
-        bottom: Color,
-    ) -> Result<ID2D1LinearGradientBrush, String> {
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: top.to_d2d(),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: bottom.to_d2d(),
-            },
-        ];
-        // SAFETY: `stops` is a 2-element stack array valid for `CreateGradientStopCollection`.
-        unsafe {
-            let stop_coll = ID2D1RenderTarget::CreateGradientStopCollection(
-                &self.d2d_context,
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )
-            .map_err(|e| format!("{e}"))?;
-            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: Vector2 { X: 0.0, Y: y0 },
-                endPoint: Vector2 { X: 0.0, Y: y1 },
-            };
-            self.d2d_context
-                .CreateLinearGradientBrush(&props, None, &stop_coll)
-                .map_err(|e| format!("{e}"))
-        }
-    }
 }
 
 unsafe fn create_d3d_device() -> Result<ID3D11Device, String> {
-    let mut device: Option<ID3D11Device> = None;
-    // SAFETY: Attempts hardware D3D11 device creation with BGRA support, falling back to WARP.
-    let res = unsafe {
-        D3D11CreateDevice(
+    // SAFETY: Prefer primary adapter (index 0) so hybrid-GPU laptops don't wake a sleeping dGPU.
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>()
+            && let Ok(adapter) = factory.EnumAdapters1(0)
+        {
+            let mut adapter_dev: Option<ID3D11Device> = None;
+            let res = D3D11CreateDevice(
+                &adapter as &IDXGIAdapter1,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                Default::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut adapter_dev),
+                None,
+                None,
+            );
+            if res.is_ok()
+                && let Some(dev) = adapter_dev
+            {
+                return Ok(dev);
+            }
+        }
+
+        let mut device: Option<ID3D11Device> = None;
+        let res = D3D11CreateDevice(
             None,
             D3D_DRIVER_TYPE_HARDWARE,
             Default::default(),
@@ -2117,17 +1992,14 @@ unsafe fn create_d3d_device() -> Result<ID3D11Device, String> {
             Some(&mut device),
             None,
             None,
-        )
-    };
-    if res.is_ok()
-        && let Some(dev) = device
-    {
-        return Ok(dev);
-    }
+        );
+        if res.is_ok()
+            && let Some(dev) = device
+        {
+            return Ok(dev);
+        }
 
-    let mut warp_dev: Option<ID3D11Device> = None;
-    // SAFETY: Fallback WARP software rasterizer with BGRA support.
-    unsafe {
+        let mut warp_dev: Option<ID3D11Device> = None;
         D3D11CreateDevice(
             None,
             D3D_DRIVER_TYPE_WARP,
@@ -2140,8 +2012,8 @@ unsafe fn create_d3d_device() -> Result<ID3D11Device, String> {
             None,
         )
         .map_err(|err| format!("D3D11CreateDevice(WARP) failed: {err}"))?;
+        warp_dev.ok_or_else(|| "D3D11CreateDevice returned null".to_owned())
     }
-    warp_dev.ok_or_else(|| "D3D11CreateDevice returned null".to_owned())
 }
 
 unsafe fn build_blurred_desktop(
@@ -2149,8 +2021,11 @@ unsafe fn build_blurred_desktop(
     desktop_bmp: &ID2D1Bitmap1,
     width: u32,
     height: u32,
-) -> Result<ID2D1Bitmap1, String> {
-    // SAFETY: Creates a target bitmap and renders `CLSID_D2D1GaussianBlur` into it once at capture start.
+) -> Result<(ID2D1Bitmap1, u32, u32), String> {
+    let blur_w = (width / 4).max(1);
+    let blur_h = (height / 4).max(1);
+
+    // SAFETY: Downsamples desktop 4x on GPU then runs fast GaussianBlur on 1/4 resolution texture.
     unsafe {
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -2162,16 +2037,55 @@ unsafe fn build_blurred_desktop(
             bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
             ..Default::default()
         };
+        let small = ctx
+            .CreateBitmap(
+                D2D_SIZE_U {
+                    width: blur_w,
+                    height: blur_h,
+                },
+                None,
+                0,
+                &props,
+            )
+            .map_err(|err| format!("CreateBitmap(small) failed: {err}"))?;
+
+        let small_rect = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: blur_w as f32,
+            bottom: blur_h as f32,
+        };
+        ctx.SetTarget(&small);
+        ctx.BeginDraw();
+        ctx.DrawBitmap(
+            desktop_bmp,
+            Some(&small_rect),
+            1.0,
+            D2D1_INTERPOLATION_MODE_LINEAR,
+            None,
+            None,
+        );
+        ctx.EndDraw(None, None)
+            .map_err(|err| format!("EndDraw(small) failed: {err}"))?;
+
         let blurred = ctx
-            .CreateBitmap(D2D_SIZE_U { width, height }, None, 0, &props)
+            .CreateBitmap(
+                D2D_SIZE_U {
+                    width: blur_w,
+                    height: blur_h,
+                },
+                None,
+                0,
+                &props,
+            )
             .map_err(|err| format!("CreateBitmap(blurred) failed: {err}"))?;
 
         let blur: ID2D1Effect = ctx
             .CreateEffect(&CLSID_D2D1GaussianBlur)
             .map_err(|err| format!("CreateEffect(GaussianBlur) failed: {err}"))?;
-        blur.SetInput(0, desktop_bmp, false);
+        blur.SetInput(0, &small, false);
 
-        let std_dev: f32 = 14.0;
+        let std_dev: f32 = 3.5;
         let std_bytes =
             std::slice::from_raw_parts((&raw const std_dev).cast::<u8>(), size_of::<f32>());
         blur.SetValue(
@@ -2208,7 +2122,7 @@ unsafe fn build_blurred_desktop(
         ctx.EndDraw(None, None)
             .map_err(|err| format!("EndDraw(blurred) failed: {err}"))?;
 
-        Ok(blurred)
+        Ok((blurred, blur_w, blur_h))
     }
 }
 

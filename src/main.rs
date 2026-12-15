@@ -94,7 +94,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     if !has_content {
         return Err("captured desktop frame appears completely black".to_owned());
     }
-    capture::save_bgra_png(
+    capture::save_opaque_bgra_png(
         &out_dir.join("e2e_fullscreen.png"),
         &frame.bgra,
         bounds.width as u32,
@@ -135,8 +135,10 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         win_h,
     )?;
 
-    // 3. Direct2D GPU offscreen UI & annotations verification (Light + Dark).
+    // 3. Direct2D GPU offscreen UI & annotations verification (Light + Dark) + 60-frame benchmark.
+    let init_t0 = std::time::Instant::now();
     let renderer = ui::d2d_renderer::D2dRenderer::new_headless(&sample_frame)?;
+    let renderer_init_ms = init_t0.elapsed().as_secs_f64() * 1000.0;
     let mut annotations = ui::annotation::AnnotationStore {
         active_tool: Some(ui::annotation::AnnotationTool::Arrow),
         color_index: 4, // Accent Blue
@@ -251,6 +253,9 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         bounds.height as u32,
     )?;
 
+    let (frame_bench_avg_ms, frame_bench_max_ms) =
+        renderer.benchmark_overlay_frames(&sample_frame, &light_state, 60)?;
+
     let crop_local = capture::RectI {
         x: win_rect.x - bounds.x,
         y: win_rect.y - bounds.y,
@@ -313,12 +318,14 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     }
 
     let engine_name = match frame.engine {
-        capture::CaptureEngine::Dxgi => "DXGI",
         capture::CaptureEngine::Gdi => "GDI",
     };
     let report = format!(
-        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
+        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"renderer_init_ms\": {:.2},\n  \"frame_bench_avg_ms\": {:.3},\n  \"frame_bench_max_ms\": {:.3},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
         frame.capture_ms,
+        renderer_init_ms,
+        frame_bench_avg_ms,
+        frame_bench_max_ms,
         bounds.width,
         bounds.height,
         windows_list.len(),

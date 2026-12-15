@@ -7,6 +7,7 @@ use windows::Win32::Foundation::LPARAM;
 use windows::Win32::Foundation::LRESULT;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -47,6 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 use windows::Win32::UI::WindowsAndMessaging::WM_CHAR;
+use windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND;
 use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
 use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDBLCLK;
 use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN;
@@ -174,6 +176,8 @@ struct OverlayState {
     annotations: AnnotationStore,
     toolbar_interaction: ToolbarInteraction,
     text_editing: Option<(f32, f32, String)>,
+    hovered_win_hwnd: Option<isize>,
+    dirty: bool,
     finished: bool,
 }
 
@@ -216,7 +220,9 @@ pub fn open_capture_overlay(
         let cursor_y = (pt.y - bounds.y) as f32;
 
         let mut sel_spring = SpringRect::new(cursor_x, cursor_y, 0.0, 0.0, 0.0);
+        let mut hovered_win_hwnd = None;
         if let Some(win) = find_window_at(&windows, pt.x, pt.y) {
+            hovered_win_hwnd = Some(win.hwnd_raw);
             let r = if config.adapt_window_corners {
                 win.corner_radius
             } else {
@@ -260,6 +266,8 @@ pub fn open_capture_overlay(
             annotations: AnnotationStore::default(),
             toolbar_interaction: ToolbarInteraction::default(),
             text_editing: None,
+            hovered_win_hwnd,
+            dirty: false,
             finished: false,
         });
         let state_ptr = Box::into_raw(state);
@@ -276,12 +284,22 @@ pub fn open_capture_overlay(
 impl OverlayState {
     fn ensure_anim_timer(&mut self, hwnd: HWND) {
         if !self.timer_running {
-            // SAFETY: Starts an 8ms (~120Hz) animation timer only while springs are moving.
+            // SAFETY: Starts a 16ms (~60Hz) animation timer only while springs are moving.
             unsafe {
-                let _ = SetTimer(Some(hwnd), ANIM_TIMER_ID, 8, None);
+                let _ = SetTimer(Some(hwnd), ANIM_TIMER_ID, 16, None);
             }
             self.timer_running = true;
             self.clock.tick_dt();
+        }
+    }
+
+    fn request_repaint(&mut self, hwnd: HWND) {
+        if !self.dirty {
+            self.dirty = true;
+            // SAFETY: Marks client region dirty so Windows coalesces high-frequency input into one `WM_PAINT`.
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
         }
     }
 
@@ -512,8 +530,10 @@ unsafe extern "system" fn overlay_wnd_proc(
         let state = &mut *ptr;
 
         match msg {
+            WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 let _ = windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None);
+                state.dirty = false;
                 let _ = state.render_now();
                 LRESULT(0)
             }
@@ -523,7 +543,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 state.scrim_alpha.step(dt);
                 state.toolbar_alpha.step(dt);
                 state.toolbar_y_offset.step(dt);
-                let _ = state.render_now();
+                state.request_repaint(hwnd);
                 state.stop_anim_timer_if_settled(hwnd);
                 LRESULT(0)
             }
@@ -536,24 +556,31 @@ unsafe extern "system" fn overlay_wnd_proc(
                     CaptureMode::HoverWindow => {
                         let vx = state.frame.bounds.x + cx.round() as i32;
                         let vy = state.frame.bounds.y + cy.round() as i32;
-                        if let Some(win) = find_window_at(&state.windows, vx, vy) {
-                            let r = if state.config.adapt_window_corners {
-                                win.corner_radius
+                        let hit = find_window_at(&state.windows, vx, vy);
+                        let new_hwnd = hit.map(|w| w.hwnd_raw);
+                        if new_hwnd != state.hovered_win_hwnd {
+                            state.hovered_win_hwnd = new_hwnd;
+                            if let Some(win) = hit {
+                                let r = if state.config.adapt_window_corners {
+                                    win.corner_radius
+                                } else {
+                                    0.0
+                                };
+                                state.sel_spring.set_target(
+                                    (win.rect.x - state.frame.bounds.x) as f32,
+                                    (win.rect.y - state.frame.bounds.y) as f32,
+                                    win.rect.width as f32,
+                                    win.rect.height as f32,
+                                    r,
+                                );
                             } else {
-                                0.0
-                            };
-                            state.sel_spring.set_target(
-                                (win.rect.x - state.frame.bounds.x) as f32,
-                                (win.rect.y - state.frame.bounds.y) as f32,
-                                win.rect.width as f32,
-                                win.rect.height as f32,
-                                r,
-                            );
-                        } else {
+                                state.sel_spring.set_target(cx, cy, 0.0, 0.0, 0.0);
+                            }
+                            state.ensure_anim_timer(hwnd);
+                        } else if new_hwnd.is_none() {
                             state.sel_spring.set_target(cx, cy, 0.0, 0.0, 0.0);
                         }
-                        state.ensure_anim_timer(hwnd);
-                        let _ = state.render_now();
+                        state.request_repaint(hwnd);
                     }
                     CaptureMode::DraggingNew => {
                         let x = state.drag_start_x.min(cx);
@@ -561,7 +588,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                         let w = (cx - state.drag_start_x).abs();
                         let h = (cy - state.drag_start_y).abs();
                         state.sel_spring.snap(x, y, w, h, 0.0);
-                        let _ = state.render_now();
+                        state.request_repaint(hwnd);
                     }
                     CaptureMode::Editing => {
                         handle_editing_mousemove(hwnd, state, cx, cy);
@@ -616,7 +643,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 );
                             } else {
                                 state.mode = CaptureMode::HoverWindow;
-                                let _ = state.render_now();
+                                state.request_repaint(hwnd);
                                 return LRESULT(0);
                             }
                         } else {
@@ -630,7 +657,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                         state.toolbar_alpha.set_target(1.0);
                         state.toolbar_y_offset.set_target(0.0);
                         state.ensure_anim_timer(hwnd);
-                        let _ = state.render_now();
+                        state.request_repaint(hwnd);
                     }
                     CaptureMode::Editing => {
                         state.toolbar_interaction.pressed_btn = None;
@@ -638,7 +665,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                             if action == DragAction::DrawAnnotation {
                                 state.annotations.commit_draft();
                             }
-                            let _ = state.render_now();
+                            state.request_repaint(hwnd);
                             return LRESULT(0);
                         }
                         if let Some(layout) = state.toolbar_layout() {
@@ -651,7 +678,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                                     PropertyHit::Weight(w) => state.annotations.weight = w,
                                     PropertyHit::Color(idx) => state.annotations.color_index = idx,
                                 }
-                                let _ = state.render_now();
+                                state.request_repaint(hwnd);
                                 return LRESULT(0);
                             }
                         }
@@ -676,7 +703,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 if state.mode == CaptureMode::Editing && state.annotations.active_tool.is_some() {
                     state.commit_text_if_any();
                     state.annotations.active_tool = None;
-                    let _ = state.render_now();
+                    state.request_repaint(hwnd);
                 } else {
                     state.finish(hwnd, OverlayOutcome::Cancelled);
                 }
@@ -690,7 +717,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                     } else if !ch.is_control() {
                         buf.push(ch);
                     }
-                    let _ = state.render_now();
+                    state.request_repaint(hwnd);
                     return LRESULT(0);
                 }
                 LRESULT(0)
@@ -789,7 +816,7 @@ unsafe fn handle_editing_mousemove(hwnd: HWND, state: &mut OverlayState, cx: f32
                 }
             }
         }
-        let _ = state.render_now();
+        state.request_repaint(hwnd);
         return;
     }
 
@@ -842,16 +869,15 @@ unsafe fn handle_editing_mousemove(hwnd: HWND, state: &mut OverlayState, cx: f32
     }
 
     if changed {
-        let _ = state.render_now();
+        state.request_repaint(hwnd);
     }
-    let _ = hwnd;
 }
 
 unsafe fn handle_editing_lbuttondown(hwnd: HWND, state: &mut OverlayState, cx: f32, cy: f32) {
     if let Some(layout) = state.toolbar_layout() {
         if let Some(btn_id) = layout.hit_button(cx, cy) {
             state.toolbar_interaction.pressed_btn = Some(btn_id);
-            let _ = state.render_now();
+            state.request_repaint(hwnd);
             return;
         }
         if layout.hit_property(cx, cy).is_some() {
@@ -906,12 +932,12 @@ unsafe fn handle_editing_lbuttondown(hwnd: HWND, state: &mut OverlayState, cx: f
                     color,
                     radius: 13.0 * state.scale,
                 });
-                let _ = state.render_now();
+                state.request_repaint(hwnd);
             }
             AnnotationTool::Text => {
                 state.commit_text_if_any();
                 state.text_editing = Some((cx, cy, String::new()));
-                let _ = state.render_now();
+                state.request_repaint(hwnd);
             }
             _ => {
                 state.commit_text_if_any();
@@ -989,19 +1015,19 @@ unsafe fn execute_toolbar_button(hwnd: HWND, state: &mut OverlayState, id: Toolb
         } else {
             Some(tool)
         };
-        let _ = state.render_now();
+        state.request_repaint(hwnd);
         return;
     }
 
     match id {
         ToolbarButtonId::Undo => {
             if state.annotations.undo() {
-                let _ = state.render_now();
+                state.request_repaint(hwnd);
             }
         }
         ToolbarButtonId::Redo => {
             if state.annotations.redo() {
-                let _ = state.render_now();
+                state.request_repaint(hwnd);
             }
         }
         ToolbarButtonId::Pin => {
@@ -1026,7 +1052,7 @@ unsafe fn handle_keydown(hwnd: HWND, state: &mut OverlayState, vk: u16) {
     if vk == VK_ESCAPE.0 {
         if state.text_editing.is_some() {
             state.text_editing = None;
-            let _ = state.render_now();
+            state.request_repaint(hwnd);
             return;
         }
         state.finish(hwnd, OverlayOutcome::Cancelled);
@@ -1036,7 +1062,7 @@ unsafe fn handle_keydown(hwnd: HWND, state: &mut OverlayState, vk: u16) {
     if let Some((_, _, ref mut buf)) = state.text_editing {
         if vk == VK_BACK.0 {
             buf.pop();
-            let _ = state.render_now();
+            state.request_repaint(hwnd);
         }
         return;
     }
@@ -1050,12 +1076,12 @@ unsafe fn handle_keydown(hwnd: HWND, state: &mut OverlayState, vk: u16) {
         match vk as u8 {
             b'Z' => {
                 if state.annotations.undo() {
-                    let _ = state.render_now();
+                    state.request_repaint(hwnd);
                 }
             }
             b'Y' => {
                 if state.annotations.redo() {
-                    let _ = state.render_now();
+                    state.request_repaint(hwnd);
                 }
             }
             b'C' if state.mode == CaptureMode::Editing => {
@@ -1109,7 +1135,7 @@ unsafe fn handle_keydown(hwnd: HWND, state: &mut OverlayState, vk: u16) {
             state.sel_spring.h.value,
             state.sel_spring.radius.value,
         );
-        let _ = state.render_now();
+        state.request_repaint(hwnd);
     }
 }
 

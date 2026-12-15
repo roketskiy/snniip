@@ -98,10 +98,6 @@ pub fn capture_gdi(bounds: ScreenBounds) -> Result<CapturedFrame, String> {
 
         blit_res.map_err(|err| format!("BitBlt failed: {err}"))?;
 
-        for px in bgra.as_chunks_mut::<4>().0 {
-            px[3] = 255;
-        }
-
         let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         Ok(CapturedFrame {
             bounds,

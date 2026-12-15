@@ -7,14 +7,12 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-use super::dxgi;
 use super::gdi;
 use crate::win32::ScreenBounds;
 
 /// Backend engine used to acquire the screen frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CaptureEngine {
-    Dxgi,
     Gdi,
 }
 
@@ -80,6 +78,9 @@ impl CapturedFrame {
                     .copy_from_slice(&self.bgra[src_start..src_start + dst_stride]);
             }
         }
+        for px in out.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
 
         (out, w, h)
     }
@@ -103,11 +104,8 @@ impl CapturedFrame {
     }
 }
 
-/// Captures the entire virtual screen using DXGI Desktop Duplication first, falling back to GDI.
+/// Captures the entire virtual screen directly via GDI `BitBlt` (~6-10ms, multi-monitor native).
 pub fn capture_virtual_screen(bounds: ScreenBounds) -> Result<CapturedFrame, String> {
-    if let Ok(frame) = dxgi::capture_dxgi(bounds) {
-        return Ok(frame);
-    }
     gdi::capture_gdi(bounds)
 }
 
@@ -183,6 +181,49 @@ pub fn save_bgra_png(path: &Path, bgra: &[u8], width: u32, height: u32) -> Resul
         dst[1] = src[1];
         dst[2] = src[0];
         dst[3] = src[3];
+    }
+
+    let file = File::create(path).map_err(|err| format!("failed to create PNG file: {err}"))?;
+    let writer = BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut png_writer = encoder
+        .write_header()
+        .map_err(|err| format!("PNG header failed: {err}"))?;
+    png_writer
+        .write_image_data(&rgba)
+        .map_err(|err| format!("PNG write failed: {err}"))?;
+    Ok(())
+}
+
+/// Saves a BGRA buffer with forced opaque alpha (`255`) as an RGBA PNG file on disk.
+pub fn save_opaque_bgra_png(
+    path: &Path,
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create output directory: {err}"))?;
+    }
+    let expected = (width as usize) * (height as usize) * 4;
+    if bgra.len() != expected {
+        return Err("PNG save buffer size mismatch".to_owned());
+    }
+
+    let mut rgba = vec![0_u8; bgra.len()];
+    for (src, dst) in bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+    {
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = 255;
     }
 
     let file = File::create(path).map_err(|err| format!("failed to create PNG file: {err}"))?;
