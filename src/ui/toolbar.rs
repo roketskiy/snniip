@@ -1,0 +1,271 @@
+//! Mac floating frosted-glass toolbar and secondary micro-skeuomorphic property bar.
+
+use super::annotation::AnnotationTool;
+use super::annotation::StrokeWeight;
+use super::theme::ANNOTATION_PALETTE;
+
+/// Action identifier for each toolbar button.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolbarButtonId {
+    ToolRect,
+    ToolEllipse,
+    ToolArrow,
+    ToolPen,
+    ToolMosaic,
+    ToolStep,
+    ToolText,
+    Undo,
+    Redo,
+    Pin,
+    Save,
+    Cancel,
+    CopyConfirm,
+}
+
+/// Secondary property-bar action identifier.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PropertyHit {
+    Weight(StrokeWeight),
+    Color(usize),
+}
+
+/// Positioned button rectangle in overlay physical pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolbarButtonRect {
+    pub id: ToolbarButtonId,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub is_divider_after: bool,
+}
+
+/// Layout result for the primary toolbar and optional secondary property bar.
+#[derive(Clone, Debug)]
+pub struct ToolbarLayout {
+    pub bar_x: f32,
+    pub bar_y: f32,
+    pub bar_w: f32,
+    pub bar_h: f32,
+    pub bar_radius: f32,
+    pub buttons: Vec<ToolbarButtonRect>,
+    pub prop_bar: Option<PropertyBarLayout>,
+}
+
+/// Layout for the secondary stroke-weight + color swatch pill.
+#[derive(Clone, Debug)]
+pub struct PropertyBarLayout {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub radius: f32,
+    pub weights: [(StrokeWeight, f32, f32, f32, f32); 3],
+    pub swatches: [(usize, f32, f32, f32); 6],
+}
+
+/// Interactive hover/press state for micro-animation feedback.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ToolbarInteraction {
+    pub hovered_btn: Option<ToolbarButtonId>,
+    pub pressed_btn: Option<ToolbarButtonId>,
+    pub hovered_prop: Option<PropertyHit>,
+}
+
+const ORDERED_BUTTONS: [(ToolbarButtonId, bool); 13] = [
+    (ToolbarButtonId::ToolRect, false),
+    (ToolbarButtonId::ToolEllipse, false),
+    (ToolbarButtonId::ToolArrow, false),
+    (ToolbarButtonId::ToolPen, false),
+    (ToolbarButtonId::ToolMosaic, false),
+    (ToolbarButtonId::ToolStep, false),
+    (ToolbarButtonId::ToolText, true),
+    (ToolbarButtonId::Undo, false),
+    (ToolbarButtonId::Redo, true),
+    (ToolbarButtonId::Pin, false),
+    (ToolbarButtonId::Save, true),
+    (ToolbarButtonId::Cancel, false),
+    (ToolbarButtonId::CopyConfirm, false),
+];
+
+impl ToolbarLayout {
+    /// Computes responsive floating toolbar bounds anchored cleanly around `sel` within `(screen_w, screen_h)`.
+    #[must_use]
+    pub fn compute(
+        sel_x: f32,
+        sel_y: f32,
+        sel_w: f32,
+        sel_h: f32,
+        screen_w: f32,
+        screen_h: f32,
+        scale: f32,
+        active_tool: Option<AnnotationTool>,
+    ) -> Self {
+        let s = scale.max(1.0);
+        let pad_x = 10.0 * s;
+        let pad_y = 6.0 * s;
+        let btn_w = 34.0 * s;
+        let btn_h = 32.0 * s;
+        let gap = 4.0 * s;
+        let div_gap = 12.0 * s;
+        let bar_h = btn_h + pad_y * 2.0;
+
+        let mut content_w = pad_x * 2.0;
+        for (idx, (_, has_div)) in ORDERED_BUTTONS.iter().enumerate() {
+            content_w += btn_w;
+            if idx + 1 < ORDERED_BUTTONS.len() {
+                content_w += if *has_div { div_gap } else { gap };
+            }
+        }
+
+        let margin = 12.0 * s;
+        let desired_x = (sel_x + sel_w - content_w).max(sel_x);
+        let bar_x = desired_x.clamp(margin, (screen_w - content_w - margin).max(margin));
+
+        let show_props = active_tool.is_some();
+        let prop_h = 36.0 * s;
+        let prop_gap = 8.0 * s;
+        let total_needed_below = bar_h + if show_props { prop_gap + prop_h } else { 0.0 };
+
+        let below_y = sel_y + sel_h + 10.0 * s;
+        let above_y = sel_y - total_needed_below - 10.0 * s;
+        let bar_y = if below_y + total_needed_below + margin <= screen_h {
+            below_y
+        } else if above_y >= margin {
+            above_y
+        } else {
+            (sel_y + sel_h - total_needed_below - 12.0 * s).clamp(margin, screen_h - total_needed_below - margin)
+        };
+
+        let mut buttons = Vec::with_capacity(ORDERED_BUTTONS.len());
+        let mut cursor_x = bar_x + pad_x;
+        let btn_y = bar_y + pad_y;
+        for (idx, &(id, has_div)) in ORDERED_BUTTONS.iter().enumerate() {
+            buttons.push(ToolbarButtonRect {
+                id,
+                x: cursor_x,
+                y: btn_y,
+                w: btn_w,
+                h: btn_h,
+                is_divider_after: has_div,
+            });
+            cursor_x += btn_w;
+            if idx + 1 < ORDERED_BUTTONS.len() {
+                cursor_x += if has_div { div_gap } else { gap };
+            }
+        }
+
+        let prop_bar = if show_props {
+            let prop_w = 276.0 * s;
+            let prop_x = bar_x.clamp(margin, (screen_w - prop_w - margin).max(margin));
+            let prop_y = bar_y + bar_h + prop_gap;
+            let wt_w = 26.0 * s;
+            let wt_h = 24.0 * s;
+            let wt_y = prop_y + (prop_h - wt_h) * 0.5;
+            let mut wx = prop_x + 10.0 * s;
+            let weights = [
+                (StrokeWeight::Thin, wx, wt_y, wt_w, wt_h),
+                {
+                    wx += wt_w + 4.0 * s;
+                    (StrokeWeight::Medium, wx, wt_y, wt_w, wt_h)
+                },
+                {
+                    wx += wt_w + 4.0 * s;
+                    (StrokeWeight::Thick, wx, wt_y, wt_w, wt_h)
+                },
+            ];
+
+            let swatch_r = 9.0 * s;
+            let swatch_cy = prop_y + prop_h * 0.5;
+            let swatch_start_x = prop_x + 114.0 * s;
+            let swatch_step = 26.0 * s;
+            let mut swatches = [(0, 0.0, 0.0, 0.0); 6];
+            for (i, slot) in swatches.iter_mut().enumerate() {
+                let _ = ANNOTATION_PALETTE[i];
+                *slot = (i, swatch_start_x + (i as f32) * swatch_step, swatch_cy, swatch_r);
+            }
+
+            Some(PropertyBarLayout {
+                x: prop_x,
+                y: prop_y,
+                w: prop_w,
+                h: prop_h,
+                radius: 11.0 * s,
+                weights,
+                swatches,
+            })
+        } else {
+            None
+        };
+
+        Self {
+            bar_x,
+            bar_y,
+            bar_w: content_w,
+            bar_h,
+            bar_radius: 13.0 * s,
+            buttons,
+            prop_bar,
+        }
+    }
+
+    /// Hit-tests primary toolbar buttons.
+    #[must_use]
+    pub fn hit_button(&self, px: f32, py: f32) -> Option<ToolbarButtonId> {
+        for btn in &self.buttons {
+            if px >= btn.x && px <= btn.x + btn.w && py >= btn.y && py <= btn.y + btn.h {
+                return Some(btn.id);
+            }
+        }
+        None
+    }
+
+    /// Hit-tests the secondary property bar if visible.
+    #[must_use]
+    pub fn hit_property(&self, px: f32, py: f32) -> Option<PropertyHit> {
+        let prop = self.prop_bar.as_ref()?;
+        for &(weight, x, y, w, h) in &prop.weights {
+            if px >= x && px <= x + w && py >= y && py <= y + h {
+                return Some(PropertyHit::Weight(weight));
+            }
+        }
+        for &(idx, cx, cy, r) in &prop.swatches {
+            let dist = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+            if dist <= r + 4.0 {
+                return Some(PropertyHit::Color(idx));
+            }
+        }
+        None
+    }
+
+    /// Returns `true` if `(px, py)` lies inside either the primary toolbar or the property bar.
+    #[must_use]
+    pub fn contains_point(&self, px: f32, py: f32) -> bool {
+        let in_main = px >= self.bar_x
+            && px <= self.bar_x + self.bar_w
+            && py >= self.bar_y
+            && py <= self.bar_y + self.bar_h;
+        if in_main {
+            return true;
+        }
+        if let Some(prop) = &self.prop_bar {
+            return px >= prop.x && px <= prop.x + prop.w && py >= prop.y && py <= prop.y + prop.h;
+        }
+        false
+    }
+}
+
+/// Maps a toolbar button to its corresponding annotation tool, if any.
+#[must_use]
+pub const fn button_to_tool(id: ToolbarButtonId) -> Option<AnnotationTool> {
+    match id {
+        ToolbarButtonId::ToolRect => Some(AnnotationTool::Rect),
+        ToolbarButtonId::ToolEllipse => Some(AnnotationTool::Ellipse),
+        ToolbarButtonId::ToolArrow => Some(AnnotationTool::Arrow),
+        ToolbarButtonId::ToolPen => Some(AnnotationTool::Pen),
+        ToolbarButtonId::ToolMosaic => Some(AnnotationTool::Mosaic),
+        ToolbarButtonId::ToolStep => Some(AnnotationTool::Step),
+        ToolbarButtonId::ToolText => Some(AnnotationTool::Text),
+        _ => None,
+    }
+}

@@ -2,6 +2,7 @@
 
 mod capture;
 mod config;
+mod ui;
 mod win32;
 
 fn main() {
