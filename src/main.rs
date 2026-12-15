@@ -274,7 +274,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     // 4. Custom hotkey + custom save directory persistence & hot-swap registration.
     let cfg_path = out_dir.join("e2e_config.toml");
     let custom_dir = out_dir.join("custom_saves");
-    let custom_hk: config::HotkeySpec = "Ctrl+Shift+F9".parse()?;
+    let custom_hk: config::HotkeySpec = "Ctrl+Alt+Shift+F12".parse()?;
     let cfg = config::AppConfig {
         hotkey: custom_hk,
         save_dir: custom_dir.clone(),
@@ -291,7 +291,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
 
     let msg_hwnd = create_temp_message_hwnd()?;
     let mut hk_guard = win32::HotkeyGuard::new(msg_hwnd, 77);
-    hk_guard.register("Alt+F9".parse()?)?;
+    hk_guard.register("Ctrl+Alt+Shift+F11".parse()?)?;
     hk_guard.register(custom_hk)?;
     if hk_guard.current() != Some(custom_hk) {
         return Err("hotkey hot-swap failed".to_owned());

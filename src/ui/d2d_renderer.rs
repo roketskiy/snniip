@@ -37,8 +37,8 @@ use windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1;
 use windows::Win32::Graphics::Direct2D::D2D1_LINE_JOIN_ROUND;
 use windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_MAP_OPTIONS_READ;
+use windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_ENUM;
 use windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_FLOAT;
-use windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_UINT32;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::Win32::Graphics::Direct2D::D2D1_STROKE_STYLE_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_UNIT_MODE_PIXELS;
@@ -1657,7 +1657,7 @@ impl D2dRenderer {
             // Subtle pixel grid + highlighted center pixel.
             let grid_br = self
                 .d2d_context
-                .CreateSolidColorBrush(&Color::rgba8(255, 255, 255, 0.16).to_d2d(), None)
+                .CreateSolidColorBrush(&Color::rgba8(128, 134, 148, 0.24).to_d2d(), None)
                 .map_err(|e| format!("{e}"))?;
             for i in 1..11 {
                 let offset = i as f32 * loupe.cell_size;
@@ -2187,7 +2187,7 @@ unsafe fn build_blurred_desktop(
             std::slice::from_raw_parts((&raw const border_hard).cast::<u8>(), size_of::<u32>());
         blur.SetValue(
             D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
-            D2D1_PROPERTY_TYPE_UINT32,
+            D2D1_PROPERTY_TYPE_ENUM,
             border_bytes,
         )
         .map_err(|err| format!("SetValue(BorderMode) failed: {err}"))?;
