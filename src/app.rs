@@ -52,7 +52,8 @@ use crate::config::AppConfig;
 use crate::config::ThemeMode;
 use crate::ui::overlay::OverlayOutcome;
 use crate::ui::overlay::WM_OVERLAY_FINISHED;
-use crate::ui::overlay::open_capture_overlay;
+use crate::ui::overlay::open_capture_overlay_progressive;
+use crate::ui::overlay::spawn_gpu_prewarm;
 use crate::ui::pin_window::WM_PIN_CLOSED;
 use crate::ui::pin_window::spawn_pin_window;
 use crate::ui::settings_window::WM_SETTINGS_CLOSED;
@@ -483,6 +484,7 @@ fn run_worker_message_loop() {
 
 /// Short-lived worker process entrypoint for capture overlay + optional toast feedback.
 pub fn run_capture_worker() -> Result<(), String> {
+    let gpu_prewarm = spawn_gpu_prewarm();
     let config = AppConfig::load();
     let bounds = virtual_screen_bounds();
     let windows = detect_windows();
@@ -496,7 +498,9 @@ pub fn run_capture_worker() -> Result<(), String> {
         SetWindowLongPtrW(worker_hwnd, GWLP_USERDATA, theme_ptr as isize);
     }
 
-    if let Err(err) = open_capture_overlay(worker_hwnd, config, frame, windows) {
+    if let Err(err) =
+        open_capture_overlay_progressive(worker_hwnd, config, frame, windows, gpu_prewarm)
+    {
         // SAFETY: Cleans up `worker_hwnd` on startup failure.
         unsafe {
             let _ = DestroyWindow(worker_hwnd);

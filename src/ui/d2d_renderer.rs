@@ -4,7 +4,6 @@ use std::ptr;
 use std::time::Instant;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct2D::CLSID_D2D1GaussianBlur;
 use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2U;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U;
@@ -12,7 +11,6 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COMPOSITE_MODE_SOURCE_OVER;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_PIXEL_FORMAT;
@@ -28,16 +26,12 @@ use windows::Win32::Graphics::Direct2D::D2D1_CAP_STYLE_ROUND;
 use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
 use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
 use windows::Win32::Graphics::Direct2D::D2D1_EXTEND_MODE_CLAMP;
-use windows::Win32::Graphics::Direct2D::D2D1_FACTORY_TYPE_SINGLE_THREADED;
-use windows::Win32::Graphics::Direct2D::D2D1_GAUSSIANBLUR_PROP_BORDER_MODE;
-use windows::Win32::Graphics::Direct2D::D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION;
+use windows::Win32::Graphics::Direct2D::D2D1_FACTORY_TYPE_MULTI_THREADED;
 use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR;
 use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
 use windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1;
 use windows::Win32::Graphics::Direct2D::D2D1_LINE_JOIN_ROUND;
 use windows::Win32::Graphics::Direct2D::D2D1_MAP_OPTIONS_READ;
-use windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_ENUM;
-use windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_FLOAT;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::Win32::Graphics::Direct2D::D2D1_STROKE_STYLE_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_UNIT_MODE_PIXELS;
@@ -46,7 +40,6 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Direct2D::ID2D1BitmapBrush1;
 use windows::Win32::Graphics::Direct2D::ID2D1Device;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
-use windows::Win32::Graphics::Direct2D::ID2D1Effect;
 use windows::Win32::Graphics::Direct2D::ID2D1Factory;
 use windows::Win32::Graphics::Direct2D::ID2D1Factory1;
 use windows::Win32::Graphics::Direct2D::ID2D1Geometry;
@@ -133,20 +126,13 @@ pub struct OverlayRenderState<'a> {
     pub text_editing: Option<(f32, f32, &'a str)>,
 }
 
-/// Owns D3D11 + Direct2D 1.1 + DirectWrite resources for the active capture session.
-///
-/// Reuses cached brushes and 1/4-res blurred backdrop so each frame executes with zero COM allocations.
-/// Dropped immediately when the capture overlay closes so background idle memory stays near zero.
-pub struct D2dRenderer {
+/// Pre-initialized D3D11 + DXGI + Direct2D 1.1 + DirectWrite context created on a background thread.
+pub struct PrewarmedGpuContext {
     d3d_device: ID3D11Device,
+    dxgi_factory: IDXGIFactory2,
     d2d_factory: ID2D1Factory1,
     d2d_device: ID2D1Device,
     d2d_context: ID2D1DeviceContext,
-    swap_chain: Option<IDXGISwapChain1>,
-    target_bmp: Option<ID2D1Bitmap1>,
-    desktop_bmp: ID2D1Bitmap1,
-    desktop_brush: ID2D1BitmapBrush1,
-    blurred_brush: ID2D1BitmapBrush1,
     solid_brush: ID2D1SolidColorBrush,
     dwrite_factory: IDWriteFactory,
     font_badge: IDWriteTextFormat,
@@ -154,34 +140,27 @@ pub struct D2dRenderer {
     font_text: IDWriteTextFormat,
     font_tooltip: IDWriteTextFormat,
     stroke_round: ID2D1StrokeStyle,
-    width: u32,
-    height: u32,
 }
 
-impl D2dRenderer {
-    /// Creates an on-screen SwapChain-backed renderer for `hwnd` and pre-blurs `frame`.
-    pub fn new_for_hwnd(hwnd: HWND, frame: &CapturedFrame) -> Result<Self, String> {
-        Self::create_internal(Some(hwnd), frame)
-    }
+// SAFETY: `d3d_device` is thread-safe by D3D11 specification, `d2d_factory`/`d2d_device`/`d2d_context`
+// are created with `D2D1_FACTORY_TYPE_MULTI_THREADED`, and `dwrite_factory` is `DWRITE_FACTORY_TYPE_SHARED`.
+// Ownership is transferred once from the prewarm thread to the UI thread with no concurrent access.
+unsafe impl Send for PrewarmedGpuContext {}
 
-    /// Creates a headless offscreen renderer (used for deterministic E2E verification).
-    pub fn new_headless(frame: &CapturedFrame) -> Result<Self, String> {
-        Self::create_internal(None, frame)
-    }
-
-    fn create_internal(hwnd: Option<HWND>, frame: &CapturedFrame) -> Result<Self, String> {
-        let width = frame.bounds.width.max(1) as u32;
-        let height = frame.bounds.height.max(1) as u32;
-
-        // SAFETY: Initializes D3D11, DXGI, Direct2D 1.1, DirectWrite, cached brushes, and optional SwapChain.
+impl PrewarmedGpuContext {
+    /// Initializes D3D11, DXGI, Direct2D 1.1, DirectWrite fonts, and shared brushes.
+    pub fn create() -> Result<Self, String> {
+        // SAFETY: Initializes thread-safe D3D11, DXGI, multi-threaded D2D1, and shared DirectWrite.
         unsafe {
             let d3d_device = create_d3d_device()?;
             let dxgi_device: IDXGIDevice = d3d_device
                 .cast()
                 .map_err(|err| format!("IDXGIDevice cast failed: {err}"))?;
+            let dxgi_factory: IDXGIFactory2 =
+                CreateDXGIFactory1().map_err(|err| format!("CreateDXGIFactory1 failed: {err}"))?;
 
             let d2d_factory: ID2D1Factory1 =
-                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)
                     .map_err(|err| format!("D2D1CreateFactory failed: {err}"))?;
             let d2d_device: ID2D1Device = d2d_factory
                 .CreateDevice(&dxgi_device)
@@ -194,97 +173,6 @@ impl D2dRenderer {
 
             d2d_context.SetUnitMode(D2D1_UNIT_MODE_PIXELS);
             d2d_context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-
-            let (swap_chain, target_bmp) = if let Some(target_hwnd) = hwnd {
-                let dxgi_factory: IDXGIFactory2 = CreateDXGIFactory1()
-                    .map_err(|err| format!("CreateDXGIFactory1 failed: {err}"))?;
-                let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
-                    Width: width,
-                    Height: height,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    Stereo: false.into(),
-                    SampleDesc: DXGI_SAMPLE_DESC {
-                        Count: 1,
-                        Quality: 0,
-                    },
-                    BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                    BufferCount: 2,
-                    Scaling: windows::Win32::Graphics::Dxgi::DXGI_SCALING_NONE,
-                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                    AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-                    Flags: 0,
-                };
-                let sc = dxgi_factory
-                    .CreateSwapChainForHwnd(&d3d_device, target_hwnd, &sc_desc, None, None)
-                    .map_err(|err| format!("CreateSwapChainForHwnd failed: {err}"))?;
-                let back_buffer: IDXGISurface = sc
-                    .GetBuffer(0)
-                    .map_err(|err| format!("SwapChain GetBuffer(0) failed: {err}"))?;
-                let target_props = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_IGNORE,
-                    },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                    ..Default::default()
-                };
-                let target = d2d_context
-                    .CreateBitmapFromDxgiSurface(&back_buffer, Some(&target_props))
-                    .map_err(|err| format!("CreateBitmapFromDxgiSurface failed: {err}"))?;
-                d2d_context.SetTarget(&target);
-                (Some(sc), Some(target))
-            } else {
-                (None, None)
-            };
-
-            let desktop_props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                ..Default::default()
-            };
-            let desktop_bmp = d2d_context
-                .CreateBitmap(
-                    D2D_SIZE_U { width, height },
-                    Some(frame.bgra.as_ptr().cast()),
-                    width * 4,
-                    &desktop_props,
-                )
-                .map_err(|err| format!("CreateBitmap(desktop) failed: {err}"))?;
-
-            let (blurred_bmp, blur_w, blur_h) =
-                build_blurred_desktop(&d2d_context, &desktop_bmp, width, height)?;
-
-            if let Some(ref target) = target_bmp {
-                d2d_context.SetTarget(target);
-            }
-
-            let desktop_brush_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-            };
-            let desktop_brush = d2d_context
-                .CreateBitmapBrush(&desktop_bmp, Some(&desktop_brush_props), None)
-                .map_err(|err| format!("CreateBitmapBrush(desktop) failed: {err}"))?;
-
-            let blurred_brush_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-            };
-            let blurred_brush = d2d_context
-                .CreateBitmapBrush(&blurred_bmp, Some(&blurred_brush_props), None)
-                .map_err(|err| format!("CreateBitmapBrush(blurred) failed: {err}"))?;
-            let sx = width as f32 / blur_w as f32;
-            let sy = height as f32 / blur_h as f32;
-            blurred_brush.SetTransform(&Matrix3x2::scale(sx, sy));
 
             let solid_brush = d2d_context
                 .CreateSolidColorBrush(
@@ -368,14 +256,10 @@ impl D2dRenderer {
 
             Ok(Self {
                 d3d_device,
+                dxgi_factory,
                 d2d_factory,
                 d2d_device,
                 d2d_context,
-                swap_chain,
-                target_bmp,
-                desktop_bmp,
-                desktop_brush,
-                blurred_brush,
                 solid_brush,
                 dwrite_factory,
                 font_badge,
@@ -383,6 +267,179 @@ impl D2dRenderer {
                 font_text,
                 font_tooltip,
                 stroke_round,
+            })
+        }
+    }
+}
+
+/// Owns D3D11 + Direct2D 1.1 + DirectWrite resources for the active capture session.
+///
+/// Reuses cached brushes and 1/4-res blurred backdrop so each frame executes with zero COM allocations.
+/// Dropped immediately when the capture overlay closes so background idle memory stays near zero.
+pub struct D2dRenderer {
+    d3d_device: ID3D11Device,
+    d2d_factory: ID2D1Factory1,
+    d2d_device: ID2D1Device,
+    d2d_context: ID2D1DeviceContext,
+    swap_chain: Option<IDXGISwapChain1>,
+    target_bmp: Option<ID2D1Bitmap1>,
+    desktop_bmp: ID2D1Bitmap1,
+    desktop_brush: ID2D1BitmapBrush1,
+    blurred_brush: ID2D1BitmapBrush1,
+    solid_brush: ID2D1SolidColorBrush,
+    dwrite_factory: IDWriteFactory,
+    font_badge: IDWriteTextFormat,
+    font_step: IDWriteTextFormat,
+    font_text: IDWriteTextFormat,
+    font_tooltip: IDWriteTextFormat,
+    stroke_round: ID2D1StrokeStyle,
+    width: u32,
+    height: u32,
+}
+
+impl D2dRenderer {
+    /// Creates an on-screen SwapChain-backed renderer for `hwnd` and pre-blurs `frame`.
+    pub fn new_for_hwnd(hwnd: HWND, frame: &CapturedFrame) -> Result<Self, String> {
+        let gpu = PrewarmedGpuContext::create()?;
+        Self::from_prewarmed(gpu, Some(hwnd), frame)
+    }
+
+    /// Creates a headless offscreen renderer (used for deterministic E2E verification).
+    pub fn new_headless(frame: &CapturedFrame) -> Result<Self, String> {
+        let gpu = PrewarmedGpuContext::create()?;
+        Self::from_prewarmed(gpu, None, frame)
+    }
+
+    /// Binds a prewarmed GPU context to `hwnd` and uploads the desktop + 1/4-res blurred bitmaps.
+    pub fn from_prewarmed(
+        gpu: PrewarmedGpuContext,
+        hwnd: Option<HWND>,
+        frame: &CapturedFrame,
+    ) -> Result<Self, String> {
+        let width = frame.bounds.width.max(1) as u32;
+        let height = frame.bounds.height.max(1) as u32;
+
+        // SAFETY: Binds optional SwapChain, uploads desktop + CPU-blurred 1/4-res bitmap to `gpu.d2d_context`.
+        unsafe {
+            let (swap_chain, target_bmp) = if let Some(target_hwnd) = hwnd {
+                let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+                    Width: width,
+                    Height: height,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    Stereo: false.into(),
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                    BufferCount: 2,
+                    Scaling: windows::Win32::Graphics::Dxgi::DXGI_SCALING_NONE,
+                    SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                    AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                    Flags: 0,
+                };
+                let sc = gpu
+                    .dxgi_factory
+                    .CreateSwapChainForHwnd(&gpu.d3d_device, target_hwnd, &sc_desc, None, None)
+                    .map_err(|err| format!("CreateSwapChainForHwnd failed: {err}"))?;
+                let back_buffer: IDXGISurface = sc
+                    .GetBuffer(0)
+                    .map_err(|err| format!("SwapChain GetBuffer(0) failed: {err}"))?;
+                let target_props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                    ..Default::default()
+                };
+                let target = gpu
+                    .d2d_context
+                    .CreateBitmapFromDxgiSurface(&back_buffer, Some(&target_props))
+                    .map_err(|err| format!("CreateBitmapFromDxgiSurface failed: {err}"))?;
+                gpu.d2d_context.SetTarget(&target);
+                (Some(sc), Some(target))
+            } else {
+                (None, None)
+            };
+
+            let desktop_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                ..Default::default()
+            };
+            let desktop_bmp = gpu
+                .d2d_context
+                .CreateBitmap(
+                    D2D_SIZE_U { width, height },
+                    Some(frame.bgra.as_ptr().cast()),
+                    width * 4,
+                    &desktop_props,
+                )
+                .map_err(|err| format!("CreateBitmap(desktop) failed: {err}"))?;
+
+            let (blurred_bgra, blur_w, blur_h) =
+                build_blurred_bgra_quarter(&frame.bgra, width, height);
+            let blurred_bmp = gpu
+                .d2d_context
+                .CreateBitmap(
+                    D2D_SIZE_U {
+                        width: blur_w,
+                        height: blur_h,
+                    },
+                    Some(blurred_bgra.as_ptr().cast()),
+                    blur_w * 4,
+                    &desktop_props,
+                )
+                .map_err(|err| format!("CreateBitmap(blurred) failed: {err}"))?;
+
+            let desktop_brush_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            };
+            let desktop_brush = gpu
+                .d2d_context
+                .CreateBitmapBrush(&desktop_bmp, Some(&desktop_brush_props), None)
+                .map_err(|err| format!("CreateBitmapBrush(desktop) failed: {err}"))?;
+
+            let blurred_brush_props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+            };
+            let blurred_brush = gpu
+                .d2d_context
+                .CreateBitmapBrush(&blurred_bmp, Some(&blurred_brush_props), None)
+                .map_err(|err| format!("CreateBitmapBrush(blurred) failed: {err}"))?;
+            let sx = width as f32 / blur_w as f32;
+            let sy = height as f32 / blur_h as f32;
+            blurred_brush.SetTransform(&Matrix3x2::scale(sx, sy));
+
+            Ok(Self {
+                d3d_device: gpu.d3d_device,
+                d2d_factory: gpu.d2d_factory,
+                d2d_device: gpu.d2d_device,
+                d2d_context: gpu.d2d_context,
+                swap_chain,
+                target_bmp,
+                desktop_bmp,
+                desktop_brush,
+                blurred_brush,
+                solid_brush: gpu.solid_brush,
+                dwrite_factory: gpu.dwrite_factory,
+                font_badge: gpu.font_badge,
+                font_step: gpu.font_step,
+                font_text: gpu.font_text,
+                font_tooltip: gpu.font_tooltip,
+                stroke_round: gpu.stroke_round,
                 width,
                 height,
             })
@@ -2151,114 +2208,113 @@ unsafe fn create_d3d_device() -> Result<ID3D11Device, String> {
     }
 }
 
-unsafe fn build_blurred_desktop(
-    ctx: &ID2D1DeviceContext,
-    desktop_bmp: &ID2D1Bitmap1,
-    width: u32,
-    height: u32,
-) -> Result<(ID2D1Bitmap1, u32, u32), String> {
-    let blur_w = (width / 4).max(1);
-    let blur_h = (height / 4).max(1);
+/// Fast pure-CPU 1/4-res downsample + 3-pass separable box blur (approximates Gaussian blur
+/// without cold-compiling `CLSID_D2D1GaussianBlur` shaders).
+fn build_blurred_bgra_quarter(src: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
+    let w = width.max(1) as usize;
+    let h = height.max(1) as usize;
+    let bw = (w / 4).max(1);
+    let bh = (h / 4).max(1);
+    let len = bw * bh * 4;
+    let mut buf_a = vec![255_u8; len];
+    let mut buf_b = vec![255_u8; len];
 
-    // SAFETY: Downsamples desktop 4x on GPU then runs fast GaussianBlur on 1/4 resolution texture.
-    unsafe {
-        let props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-            ..Default::default()
-        };
-        let small = ctx
-            .CreateBitmap(
-                D2D_SIZE_U {
-                    width: blur_w,
-                    height: blur_h,
-                },
-                None,
-                0,
-                &props,
-            )
-            .map_err(|err| format!("CreateBitmap(small) failed: {err}"))?;
-
-        let small_rect = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: blur_w as f32,
-            bottom: blur_h as f32,
-        };
-        ctx.SetTarget(&small);
-        ctx.BeginDraw();
-        ctx.DrawBitmap(
-            desktop_bmp,
-            Some(&small_rect),
-            1.0,
-            D2D1_INTERPOLATION_MODE_LINEAR,
-            None,
-            None,
-        );
-        ctx.EndDraw(None, None)
-            .map_err(|err| format!("EndDraw(small) failed: {err}"))?;
-
-        let blurred = ctx
-            .CreateBitmap(
-                D2D_SIZE_U {
-                    width: blur_w,
-                    height: blur_h,
-                },
-                None,
-                0,
-                &props,
-            )
-            .map_err(|err| format!("CreateBitmap(blurred) failed: {err}"))?;
-
-        let blur: ID2D1Effect = ctx
-            .CreateEffect(&CLSID_D2D1GaussianBlur)
-            .map_err(|err| format!("CreateEffect(GaussianBlur) failed: {err}"))?;
-        blur.SetInput(0, &small, false);
-
-        let std_dev: f32 = 3.5;
-        let std_bytes =
-            std::slice::from_raw_parts((&raw const std_dev).cast::<u8>(), size_of::<f32>());
-        blur.SetValue(
-            D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
-            D2D1_PROPERTY_TYPE_FLOAT,
-            std_bytes,
-        )
-        .map_err(|err| format!("SetValue(StandardDeviation) failed: {err}"))?;
-
-        // `D2D1_BORDER_MODE_HARD` = 1u32 prevents transparent vignette at screen edges.
-        let border_hard: u32 = 1;
-        let border_bytes =
-            std::slice::from_raw_parts((&raw const border_hard).cast::<u8>(), size_of::<u32>());
-        blur.SetValue(
-            D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
-            D2D1_PROPERTY_TYPE_ENUM,
-            border_bytes,
-        )
-        .map_err(|err| format!("SetValue(BorderMode) failed: {err}"))?;
-
-        let out_img = blur
-            .GetOutput()
-            .map_err(|err| format!("GaussianBlur GetOutput failed: {err}"))?;
-
-        ctx.SetTarget(&blurred);
-        ctx.BeginDraw();
-        ctx.DrawImage(
-            &out_img,
-            None,
-            None,
-            D2D1_INTERPOLATION_MODE_LINEAR,
-            D2D1_COMPOSITE_MODE_SOURCE_OVER,
-        );
-        ctx.EndDraw(None, None)
-            .map_err(|err| format!("EndDraw(blurred) failed: {err}"))?;
-
-        Ok((blurred, blur_w, blur_h))
+    // 4x4 box downsample into `buf_a`.
+    for by in 0..bh {
+        let sy0 = (by * 4).min(h - 1);
+        let sy1 = (sy0 + 4).min(h);
+        let row_cnt = (sy1 - sy0) as u32;
+        for bx in 0..bw {
+            let sx0 = (bx * 4).min(w - 1);
+            let sx1 = (sx0 + 4).min(w);
+            let cnt = row_cnt * ((sx1 - sx0) as u32);
+            let mut sb = 0_u32;
+            let mut sg = 0_u32;
+            let mut sr = 0_u32;
+            for sy in sy0..sy1 {
+                let row_off = sy * w;
+                for sx in sx0..sx1 {
+                    let idx = (row_off + sx) * 4;
+                    if idx + 2 < src.len() {
+                        sb += u32::from(src[idx]);
+                        sg += u32::from(src[idx + 1]);
+                        sr += u32::from(src[idx + 2]);
+                    }
+                }
+            }
+            let dst_idx = (by * bw + bx) * 4;
+            buf_a[dst_idx] = (sb / cnt) as u8;
+            buf_a[dst_idx + 1] = (sg / cnt) as u8;
+            buf_a[dst_idx + 2] = (sr / cnt) as u8;
+            buf_a[dst_idx + 3] = 255;
+        }
     }
+
+    // 3 passes of separable horizontal + vertical box blur (radius = 4 at 1/4 res).
+    let radius = 4_isize;
+    let win = (radius * 2 + 1) as u32;
+    for _ in 0..3 {
+        // Horizontal: buf_a -> buf_b
+        for y in 0..bh {
+            let row = y * bw;
+            let mut sb = 0_u32;
+            let mut sg = 0_u32;
+            let mut sr = 0_u32;
+            for k in -radius..=radius {
+                let cx = k.clamp(0, bw as isize - 1) as usize;
+                let idx = (row + cx) * 4;
+                sb += u32::from(buf_a[idx]);
+                sg += u32::from(buf_a[idx + 1]);
+                sr += u32::from(buf_a[idx + 2]);
+            }
+            for x in 0..bw {
+                let dst = (row + x) * 4;
+                buf_b[dst] = (sb / win) as u8;
+                buf_b[dst + 1] = (sg / win) as u8;
+                buf_b[dst + 2] = (sr / win) as u8;
+                buf_b[dst + 3] = 255;
+
+                let rem_x = (x as isize - radius).clamp(0, bw as isize - 1) as usize;
+                let add_x = (x as isize + radius + 1).clamp(0, bw as isize - 1) as usize;
+                let r_idx = (row + rem_x) * 4;
+                let a_idx = (row + add_x) * 4;
+                sb = sb + u32::from(buf_a[a_idx]) - u32::from(buf_a[r_idx]);
+                sg = sg + u32::from(buf_a[a_idx + 1]) - u32::from(buf_a[r_idx + 1]);
+                sr = sr + u32::from(buf_a[a_idx + 2]) - u32::from(buf_a[r_idx + 2]);
+            }
+        }
+
+        // Vertical: buf_b -> buf_a
+        for x in 0..bw {
+            let mut sb = 0_u32;
+            let mut sg = 0_u32;
+            let mut sr = 0_u32;
+            for k in -radius..=radius {
+                let cy = k.clamp(0, bh as isize - 1) as usize;
+                let idx = (cy * bw + x) * 4;
+                sb += u32::from(buf_b[idx]);
+                sg += u32::from(buf_b[idx + 1]);
+                sr += u32::from(buf_b[idx + 2]);
+            }
+            for y in 0..bh {
+                let dst = (y * bw + x) * 4;
+                buf_a[dst] = (sb / win) as u8;
+                buf_a[dst + 1] = (sg / win) as u8;
+                buf_a[dst + 2] = (sr / win) as u8;
+                buf_a[dst + 3] = 255;
+
+                let rem_y = (y as isize - radius).clamp(0, bh as isize - 1) as usize;
+                let add_y = (y as isize + radius + 1).clamp(0, bh as isize - 1) as usize;
+                let r_idx = (rem_y * bw + x) * 4;
+                let a_idx = (add_y * bw + x) * 4;
+                sb = sb + u32::from(buf_b[a_idx]) - u32::from(buf_b[r_idx]);
+                sg = sg + u32::from(buf_b[a_idx + 1]) - u32::from(buf_b[r_idx + 1]);
+                sr = sr + u32::from(buf_b[a_idx + 2]) - u32::from(buf_b[r_idx + 2]);
+            }
+        }
+    }
+
+    (buf_a, bw as u32, bh as u32)
 }
 
 unsafe fn readback_bitmap(

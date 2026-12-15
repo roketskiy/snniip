@@ -1,13 +1,35 @@
 //! Full-virtual-screen interactive capture overlay window.
 
 use std::path::PathBuf;
+use std::ptr;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicIsize;
+use std::sync::atomic::Ordering;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::Foundation::LRESULT;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Graphics::Gdi::BI_RGB;
+use windows::Win32::Graphics::Gdi::BITMAPINFO;
+use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
+use windows::Win32::Graphics::Gdi::BitBlt;
+use windows::Win32::Graphics::Gdi::CreateCompatibleDC;
+use windows::Win32::Graphics::Gdi::CreateDIBSection;
+use windows::Win32::Graphics::Gdi::DIB_RGB_COLORS;
+use windows::Win32::Graphics::Gdi::DeleteDC;
+use windows::Win32::Graphics::Gdi::DeleteObject;
+use windows::Win32::Graphics::Gdi::GetDC;
+use windows::Win32::Graphics::Gdi::HBITMAP;
+use windows::Win32::Graphics::Gdi::HDC;
+use windows::Win32::Graphics::Gdi::HGDIOBJ;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Graphics::Gdi::ReleaseDC;
+use windows::Win32::Graphics::Gdi::SRCCOPY;
+use windows::Win32::Graphics::Gdi::SelectObject;
+use windows::Win32::Graphics::Gdi::UpdateWindow;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -73,6 +95,7 @@ use super::annotation::mosaic_brush_params;
 use super::annotation::stamp_mosaic_segment;
 use super::d2d_renderer::D2dRenderer;
 use super::d2d_renderer::OverlayRenderState;
+use super::d2d_renderer::PrewarmedGpuContext;
 use super::loupe::format_hex_bgra;
 use super::spring::QpcClock;
 use super::spring::SpringRect;
@@ -99,7 +122,264 @@ use crate::win32::save_png_dialog;
 /// `lparam` carries a boxed `OverlayOutcome` pointer that the app handler must free with `Box::from_raw`.
 pub const WM_OVERLAY_FINISHED: u32 = WM_APP + 20;
 
+const WM_GPU_READY: u32 = WM_APP + 25;
 const ANIM_TIMER_ID: usize = 1;
+
+/// Handle to a background thread pre-initializing D3D11/D2D/DirectWrite resources.
+pub struct GpuPrewarmHandle {
+    result: Arc<Mutex<Option<Result<PrewarmedGpuContext, String>>>>,
+    target_hwnd: Arc<AtomicIsize>,
+}
+
+impl GpuPrewarmHandle {
+    /// Binds the overlay window handle and immediately notifies if prewarming already finished.
+    pub fn bind_hwnd(&self, hwnd: HWND) {
+        self.target_hwnd.store(hwnd.0 as isize, Ordering::Release);
+        let ready = self
+            .result
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        if ready {
+            // SAFETY: `hwnd` is the active overlay window just created on this UI thread.
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_GPU_READY, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    /// Clears the target window handle on window destruction so background threads do not post to a dead HWND.
+    pub fn unbind_hwnd(&self) {
+        self.target_hwnd.store(0, Ordering::Release);
+    }
+
+    fn try_take(&self) -> Option<Result<PrewarmedGpuContext, String>> {
+        self.result.lock().ok().and_then(|mut g| g.take())
+    }
+
+    fn wait_take(&self) -> Result<PrewarmedGpuContext, String> {
+        loop {
+            if let Some(res) = self.try_take() {
+                return res;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+/// Spawns a background thread to initialize D3D11/D2D/DirectWrite in parallel with screen capture.
+#[must_use]
+pub fn spawn_gpu_prewarm() -> GpuPrewarmHandle {
+    let result = Arc::new(Mutex::new(None));
+    let target_hwnd = Arc::new(AtomicIsize::new(0));
+    let res_bg = Arc::clone(&result);
+    let hwnd_bg = Arc::clone(&target_hwnd);
+
+    std::thread::spawn(move || {
+        let gpu_res = PrewarmedGpuContext::create();
+        if let Ok(mut guard) = res_bg.lock() {
+            *guard = Some(gpu_res);
+        }
+        let raw_hwnd = hwnd_bg.load(Ordering::Acquire);
+        if raw_hwnd != 0 {
+            // SAFETY: `raw_hwnd` is non-zero only while the overlay window is alive.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw_hwnd as *mut core::ffi::c_void)),
+                    WM_GPU_READY,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    });
+
+    GpuPrewarmHandle {
+        result,
+        target_hwnd,
+    }
+}
+
+struct GdiFallbackSurface {
+    mem_dc: HDC,
+    bmp: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits_ptr: *mut u8,
+    dimmed_bgra: Vec<u8>,
+    width: i32,
+    height: i32,
+}
+
+impl GdiFallbackSurface {
+    fn new(frame: &CapturedFrame) -> Option<Self> {
+        let width = frame.bounds.width.max(1);
+        let height = frame.bounds.height.max(1);
+        let byte_len = (width as usize) * (height as usize) * 4;
+        if frame.bgra.len() < byte_len {
+            return None;
+        }
+
+        let mut dimmed_bgra = Vec::with_capacity(byte_len);
+        // SAFETY: `dimmed_bgra` has capacity `byte_len` and every 4-byte pixel is initialized below.
+        unsafe {
+            let src = frame.bgra.as_ptr();
+            let dst: *mut u8 = dimmed_bgra.as_mut_ptr();
+            let mut i = 0_usize;
+            while i < byte_len {
+                *dst.add(i) = ((u16::from(*src.add(i)) * 142) >> 8) as u8;
+                *dst.add(i + 1) = ((u16::from(*src.add(i + 1)) * 142) >> 8) as u8;
+                *dst.add(i + 2) = ((u16::from(*src.add(i + 2)) * 142) >> 8) as u8;
+                *dst.add(i + 3) = 255;
+                i += 4;
+            }
+            dimmed_bgra.set_len(byte_len);
+        }
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            bmiColors: [Default::default(); 1],
+        };
+
+        // SAFETY: Allocates a reusable top-down 32bpp DIB section and memory DC for instant first-frame blitting.
+        unsafe {
+            let screen_dc = GetDC(None);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            let _ = ReleaseDC(None, screen_dc);
+            if mem_dc.is_invalid() {
+                return None;
+            }
+            let mut raw_ptr: *mut core::ffi::c_void = ptr::null_mut();
+            let Ok(bmp) =
+                CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut raw_ptr, None, 0)
+            else {
+                let _ = DeleteDC(mem_dc);
+                return None;
+            };
+            if raw_ptr.is_null() {
+                let _ = DeleteObject(bmp.into());
+                let _ = DeleteDC(mem_dc);
+                return None;
+            }
+            let old_obj = SelectObject(mem_dc, bmp.into());
+            Some(Self {
+                mem_dc,
+                bmp,
+                old_obj,
+                bits_ptr: raw_ptr.cast::<u8>(),
+                dimmed_bgra,
+                width,
+                height,
+            })
+        }
+    }
+
+    fn present(
+        &self,
+        hwnd: HWND,
+        frame: &CapturedFrame,
+        sel_x: f32,
+        sel_y: f32,
+        sel_w: f32,
+        sel_h: f32,
+    ) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let byte_len = w * h * 4;
+        // SAFETY: `self.bits_ptr` points to `byte_len` writable bytes of the active DIB section.
+        unsafe {
+            ptr::copy_nonoverlapping(self.dimmed_bgra.as_ptr(), self.bits_ptr, byte_len);
+
+            let x0 = (sel_x.round() as isize).clamp(0, self.width as isize) as usize;
+            let y0 = (sel_y.round() as isize).clamp(0, self.height as isize) as usize;
+            let x1 = ((sel_x + sel_w).round() as isize).clamp(0, self.width as isize) as usize;
+            let y1 = ((sel_y + sel_h).round() as isize).clamp(0, self.height as isize) as usize;
+
+            if x1 > x0 && y1 > y0 {
+                let row_bytes = (x1 - x0) * 4;
+                for y in y0..y1 {
+                    let off = (y * w + x0) * 4;
+                    ptr::copy_nonoverlapping(
+                        frame.bgra.as_ptr().add(off),
+                        self.bits_ptr.add(off),
+                        row_bytes,
+                    );
+                }
+
+                // Crisp 2px macOS blue border around the active selection.
+                let border_px: [u8; 4] = [255, 122, 0, 255];
+                let bx0 = x0;
+                let by0 = y0;
+                let bx1 = x1.saturating_sub(1);
+                let by1 = y1.saturating_sub(1);
+                for t in 0..2_usize {
+                    let top_y = (by0 + t).min(h - 1);
+                    let bot_y = by1.saturating_sub(t);
+                    for x in bx0..=bx1 {
+                        ptr::copy_nonoverlapping(
+                            border_px.as_ptr(),
+                            self.bits_ptr.add((top_y * w + x) * 4),
+                            4,
+                        );
+                        ptr::copy_nonoverlapping(
+                            border_px.as_ptr(),
+                            self.bits_ptr.add((bot_y * w + x) * 4),
+                            4,
+                        );
+                    }
+                    let left_x = (bx0 + t).min(w - 1);
+                    let right_x = bx1.saturating_sub(t);
+                    for y in by0..=by1 {
+                        ptr::copy_nonoverlapping(
+                            border_px.as_ptr(),
+                            self.bits_ptr.add((y * w + left_x) * 4),
+                            4,
+                        );
+                        ptr::copy_nonoverlapping(
+                            border_px.as_ptr(),
+                            self.bits_ptr.add((y * w + right_x) * 4),
+                            4,
+                        );
+                    }
+                }
+            }
+
+            let win_dc = GetDC(Some(hwnd));
+            if !win_dc.is_invalid() {
+                let _ = BitBlt(
+                    win_dc,
+                    0,
+                    0,
+                    self.width,
+                    self.height,
+                    Some(self.mem_dc),
+                    0,
+                    0,
+                    SRCCOPY,
+                );
+                let _ = ReleaseDC(Some(hwnd), win_dc);
+            }
+        }
+    }
+}
+
+impl Drop for GdiFallbackSurface {
+    fn drop(&mut self) {
+        // SAFETY: Restores original bitmap selection and releases the GDI DIB and memory DC.
+        unsafe {
+            let _ = SelectObject(self.mem_dc, self.old_obj);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.mem_dc);
+        }
+    }
+}
 
 /// Result produced when the capture overlay closes.
 pub enum OverlayOutcome {
@@ -159,7 +439,9 @@ struct OverlayState {
     config: AppConfig,
     frame: CapturedFrame,
     windows: Vec<DetectedWindow>,
-    renderer: D2dRenderer,
+    renderer: Option<D2dRenderer>,
+    gpu_prewarm: Option<GpuPrewarmHandle>,
+    gdi_fallback: Option<GdiFallbackSurface>,
     theme: MacTheme,
     scale: f32,
     mode: CaptureMode,
@@ -183,12 +465,33 @@ struct OverlayState {
     finished: bool,
 }
 
-/// Launches the full-screen interactive capture overlay window.
+/// Launches the full-screen interactive capture overlay window synchronously (used by E2E).
 pub fn open_capture_overlay(
     app_hwnd: HWND,
     config: AppConfig,
     frame: CapturedFrame,
     windows: Vec<DetectedWindow>,
+) -> Result<HWND, String> {
+    open_overlay_internal(app_hwnd, config, frame, windows, None)
+}
+
+/// Launches the overlay instantly using GDI first-frame presentation while GPU initializes in parallel.
+pub fn open_capture_overlay_progressive(
+    app_hwnd: HWND,
+    config: AppConfig,
+    frame: CapturedFrame,
+    windows: Vec<DetectedWindow>,
+    gpu_prewarm: GpuPrewarmHandle,
+) -> Result<HWND, String> {
+    open_overlay_internal(app_hwnd, config, frame, windows, Some(gpu_prewarm))
+}
+
+fn open_overlay_internal(
+    app_hwnd: HWND,
+    config: AppConfig,
+    frame: CapturedFrame,
+    windows: Vec<DetectedWindow>,
+    gpu_prewarm: Option<GpuPrewarmHandle>,
 ) -> Result<HWND, String> {
     register_overlay_class()?;
 
@@ -213,7 +516,11 @@ pub fn open_capture_overlay(
         .map_err(|e| format!("CreateWindowExW(Overlay) failed: {e}"))?;
 
         let scale = window_dpi_scale(hwnd).max(1.0);
-        let renderer = D2dRenderer::new_for_hwnd(hwnd, &frame)?;
+        let (renderer, gdi_fallback) = if gpu_prewarm.is_some() {
+            (None, GdiFallbackSurface::new(&frame))
+        } else {
+            (Some(D2dRenderer::new_for_hwnd(hwnd, &frame)?), None)
+        };
         let theme = MacTheme::for_mode(config.theme);
 
         let mut pt = POINT::default();
@@ -250,6 +557,8 @@ pub fn open_capture_overlay(
             frame,
             windows,
             renderer,
+            gpu_prewarm,
+            gdi_fallback,
             theme,
             scale,
             mode: CaptureMode::HoverWindow,
@@ -276,9 +585,13 @@ pub fn open_capture_overlay(
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
 
         (&mut *state_ptr).ensure_anim_timer(hwnd);
-        let _ = (&*state_ptr).render_now();
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = (&*state_ptr).render_now(hwnd);
+        let _ = UpdateWindow(hwnd);
         let _ = SetForegroundWindow(hwnd);
+        if let Some(ref handle) = (*state_ptr).gpu_prewarm {
+            handle.bind_hwnd(hwnd);
+        }
         Ok(hwnd)
     }
 }
@@ -355,34 +668,63 @@ impl OverlayState {
         ))
     }
 
-    fn render_now(&self) -> Result<(), String> {
-        let layout = self.toolbar_layout();
-        let text_tuple = self
-            .text_editing
-            .as_ref()
-            .map(|(x, y, s)| (*x, *y, s.as_str()));
-        let state = OverlayRenderState {
-            theme: self.theme,
-            scrim_alpha: self.scrim_alpha.value,
-            toolbar_alpha: self.toolbar_alpha.value,
-            toolbar_y_offset: self.toolbar_y_offset.value,
-            sel_x: self.sel_spring.x.value,
-            sel_y: self.sel_spring.y.value,
-            sel_w: self.sel_spring.w.value,
-            sel_h: self.sel_spring.h.value,
-            corner_radius: self.sel_spring.radius.value,
-            show_handles: self.mode == CaptureMode::Editing,
-            show_toolbar: self.mode == CaptureMode::Editing,
-            show_loupe: self.mode != CaptureMode::Editing,
-            cursor_local_x: self.cursor_x,
-            cursor_local_y: self.cursor_y,
-            scale: self.scale,
-            annotations: &self.annotations,
-            toolbar_layout: layout.as_ref(),
-            toolbar_interaction: self.toolbar_interaction,
-            text_editing: text_tuple,
+    fn ensure_renderer(&mut self, hwnd: HWND) -> Result<(), String> {
+        if self.renderer.is_some() {
+            return Ok(());
+        }
+        let renderer = if let Some(handle) = self.gpu_prewarm.take() {
+            let gpu = handle.wait_take()?;
+            D2dRenderer::from_prewarmed(gpu, Some(hwnd), &self.frame)?
+        } else {
+            D2dRenderer::new_for_hwnd(hwnd, &self.frame)?
         };
-        self.renderer.render(&self.frame, &state)
+        self.renderer = Some(renderer);
+        self.gdi_fallback = None;
+        Ok(())
+    }
+
+    fn render_now(&self, hwnd: HWND) -> Result<(), String> {
+        if let Some(ref renderer) = self.renderer {
+            let layout = self.toolbar_layout();
+            let text_tuple = self
+                .text_editing
+                .as_ref()
+                .map(|(x, y, s)| (*x, *y, s.as_str()));
+            let state = OverlayRenderState {
+                theme: self.theme,
+                scrim_alpha: self.scrim_alpha.value,
+                toolbar_alpha: self.toolbar_alpha.value,
+                toolbar_y_offset: self.toolbar_y_offset.value,
+                sel_x: self.sel_spring.x.value,
+                sel_y: self.sel_spring.y.value,
+                sel_w: self.sel_spring.w.value,
+                sel_h: self.sel_spring.h.value,
+                corner_radius: self.sel_spring.radius.value,
+                show_handles: self.mode == CaptureMode::Editing,
+                show_toolbar: self.mode == CaptureMode::Editing,
+                show_loupe: self.mode != CaptureMode::Editing,
+                cursor_local_x: self.cursor_x,
+                cursor_local_y: self.cursor_y,
+                scale: self.scale,
+                annotations: &self.annotations,
+                toolbar_layout: layout.as_ref(),
+                toolbar_interaction: self.toolbar_interaction,
+                text_editing: text_tuple,
+            };
+            renderer.render(&self.frame, &state)
+        } else if let Some(ref fallback) = self.gdi_fallback {
+            fallback.present(
+                hwnd,
+                &self.frame,
+                self.sel_spring.x.value,
+                self.sel_spring.y.value,
+                self.sel_spring.w.value,
+                self.sel_spring.h.value,
+            );
+            Ok(())
+        } else {
+            Ok(())
+        }
     }
 
     fn current_crop_rect(&self) -> RectI {
@@ -394,7 +736,8 @@ impl OverlayState {
         }
     }
 
-    fn export_selection(&mut self) -> Result<(Vec<u8>, u32, u32), String> {
+    fn export_selection(&mut self, hwnd: HWND) -> Result<(Vec<u8>, u32, u32), String> {
+        self.ensure_renderer(hwnd)?;
         self.commit_text_if_any();
         self.annotations.commit_draft();
         let crop = self.current_crop_rect();
@@ -403,8 +746,10 @@ impl OverlayState {
         } else {
             0.0
         };
-        self.renderer
-            .render_cropped_export(&self.frame, crop, radius, &self.annotations.items)
+        let Some(ref renderer) = self.renderer else {
+            return Err("renderer unavailable for export".to_owned());
+        };
+        renderer.render_cropped_export(&self.frame, crop, radius, &self.annotations.items)
     }
 
     fn commit_text_if_any(&mut self) {
@@ -549,11 +894,24 @@ unsafe extern "system" fn overlay_wnd_proc(
 
         match msg {
             WM_ERASEBKGND => LRESULT(1),
+            WM_GPU_READY => {
+                if state.renderer.is_none()
+                    && let Some(handle) = state.gpu_prewarm.take()
+                    && let Some(Ok(gpu)) = handle.try_take()
+                    && let Ok(renderer) = D2dRenderer::from_prewarmed(gpu, Some(hwnd), &state.frame)
+                {
+                    state.renderer = Some(renderer);
+                    state.gdi_fallback = None;
+                    state.dirty = false;
+                    let _ = state.render_now(hwnd);
+                }
+                LRESULT(0)
+            }
             WM_PAINT => {
                 let _ = windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None);
                 state.dirty = false;
                 state.advance_animations(hwnd);
-                let _ = state.render_now();
+                let _ = state.render_now(hwnd);
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -752,6 +1110,9 @@ unsafe extern "system" fn overlay_wnd_proc(
                 LRESULT(0)
             }
             WM_NCDESTROY => {
+                if let Some(ref handle) = state.gpu_prewarm {
+                    handle.unbind_hwnd();
+                }
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(ptr));
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -1199,7 +1560,7 @@ unsafe fn handle_keydown(hwnd: HWND, state: &mut OverlayState, vk: u16) {
 }
 
 fn perform_copy_and_close(hwnd: HWND, state: &mut OverlayState) {
-    let Ok((bgra, w, h)) = state.export_selection() else {
+    let Ok((bgra, w, h)) = state.export_selection(hwnd) else {
         state.finish(hwnd, OverlayOutcome::Cancelled);
         return;
     };
@@ -1228,7 +1589,7 @@ fn perform_copy_and_close(hwnd: HWND, state: &mut OverlayState) {
 }
 
 fn perform_save_and_close(hwnd: HWND, state: &mut OverlayState) {
-    let Ok((bgra, w, h)) = state.export_selection() else {
+    let Ok((bgra, w, h)) = state.export_selection(hwnd) else {
         state.finish(hwnd, OverlayOutcome::Cancelled);
         return;
     };
@@ -1259,7 +1620,7 @@ fn perform_pin_and_close(hwnd: HWND, state: &mut OverlayState) {
     let crop = state.current_crop_rect();
     let screen_x = state.frame.bounds.x + crop.x;
     let screen_y = state.frame.bounds.y + crop.y;
-    let Ok((bgra, w, h)) = state.export_selection() else {
+    let Ok((bgra, w, h)) = state.export_selection(hwnd) else {
         state.finish(hwnd, OverlayOutcome::Cancelled);
         return;
     };

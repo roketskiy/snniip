@@ -87,9 +87,12 @@ pub fn capture_gdi(bounds: ScreenBounds) -> Result<CapturedFrame, String> {
         let _ = SelectObject(mem_dc, old_obj);
 
         let byte_len = (width as usize) * (height as usize) * 4;
-        let mut bgra = vec![0_u8; byte_len];
+        let mut bgra = Vec::with_capacity(byte_len);
         if blit_res.is_ok() {
+            // SAFETY: `bgra` has capacity `byte_len` and `bits_ptr` points to `byte_len` valid bytes
+            // written by `BitBlt`; `set_len` immediately initializes the full slice.
             ptr::copy_nonoverlapping(bits_ptr.cast::<u8>(), bgra.as_mut_ptr(), byte_len);
+            bgra.set_len(byte_len);
         }
 
         let _ = DeleteObject(bmp.into());
