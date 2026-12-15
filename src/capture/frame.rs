@@ -88,8 +88,8 @@ impl CapturedFrame {
     /// Samples a single pixel `[B, G, R, A]` at virtual screen coordinates `(vx, vy)`.
     #[must_use]
     pub fn sample_bgra(&self, vx: i32, vy: i32) -> [u8; 4] {
-        let lx = (vx - self.bounds.x).clamp(0, self.bounds.width - 1) as usize;
-        let ly = (vy - self.bounds.y).clamp(0, self.bounds.height - 1) as usize;
+        let lx = (vx - self.bounds.x).clamp(0, (self.bounds.width - 1).max(0)) as usize;
+        let ly = (vy - self.bounds.y).clamp(0, (self.bounds.height - 1).max(0)) as usize;
         let idx = (ly * (self.bounds.width as usize) + lx) * 4;
         if idx + 4 <= self.bgra.len() {
             [

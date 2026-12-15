@@ -136,7 +136,7 @@ impl ToolbarLayout {
             above_y
         } else {
             (sel_y + sel_h - total_needed_below - 10.0 * s)
-                .clamp(margin, screen_h - total_needed_below - margin)
+                .clamp(margin, (screen_h - total_needed_below - margin).max(margin))
         };
 
         let mut buttons = Vec::with_capacity(ORDERED_BUTTONS.len());

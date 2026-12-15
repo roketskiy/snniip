@@ -1849,16 +1849,19 @@ impl D2dRenderer {
                     color,
                     stroke_width,
                 } => {
-                    self.set_brush(*color);
                     let dx = x1 - x0;
                     let dy = y1 - y0;
-                    let len = (dx * dx + dy * dy).sqrt().max(1.0);
-                    let ux = dx / len;
-                    let uy = dy / len;
+                    let raw_len = (dx * dx + dy * dy).sqrt();
+                    if raw_len < 2.0 {
+                        return Ok(());
+                    }
+                    self.set_brush(*color);
+                    let ux = dx / raw_len;
+                    let uy = dy / raw_len;
                     let px = -uy;
                     let py = ux;
 
-                    let head_len = (stroke_width * 4.2).clamp(14.0, len * 0.45);
+                    let head_len = (stroke_width * 4.2).max(10.0).min(raw_len * 0.65);
                     let head_half_w = head_len * 0.48;
                     let shaft_end_x = x1 - ux * head_len * 0.72;
                     let shaft_end_y = y1 - uy * head_len * 0.72;

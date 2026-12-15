@@ -288,10 +288,10 @@ fn synthesize_pin_pixels(
 
             if img_x >= 0 && img_x < scaled_w && img_y >= 0 && img_y < scaled_h {
                 let sx = ((img_x as f32 + 0.5) / scaled_w as f32 * src_w as f32 - 0.5)
-                    .clamp(0.0, (src_w - 1) as f32)
+                    .clamp(0.0, src_w.saturating_sub(1) as f32)
                     .round() as usize;
                 let sy = ((img_y as f32 + 0.5) / scaled_h as f32 * src_h as f32 - 0.5)
-                    .clamp(0.0, (src_h - 1) as f32)
+                    .clamp(0.0, src_h.saturating_sub(1) as f32)
                     .round() as usize;
                 let s_idx = (sy * (src_w as usize) + sx) * 4;
                 let a = (f32::from(src_bgra[s_idx + 3]) / 255.0 * opacity).clamp(0.0, 1.0);

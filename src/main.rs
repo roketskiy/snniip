@@ -267,12 +267,71 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     let (frame_bench_avg_ms, frame_bench_max_ms) =
         renderer.benchmark_overlay_frames(&sample_frame, &light_state, 60)?;
 
+    // Regression check: zero-length and ultra-short drafts for all tools must render without panics.
+    let edge_drafts = vec![
+        ui::annotation::Annotation::Arrow {
+            x0: sel_x + 10.0,
+            y0: sel_y + 10.0,
+            x1: sel_x + 10.0,
+            y1: sel_y + 10.0,
+            color: ui::theme::ANNOTATION_PALETTE[4],
+            stroke_width: 6.0,
+        },
+        ui::annotation::Annotation::Arrow {
+            x0: sel_x + 10.0,
+            y0: sel_y + 10.0,
+            x1: sel_x + 14.0,
+            y1: sel_y + 13.0,
+            color: ui::theme::ANNOTATION_PALETTE[4],
+            stroke_width: 6.0,
+        },
+        ui::annotation::Annotation::Arrow {
+            x0: sel_x + 10.0,
+            y0: sel_y + 10.0,
+            x1: sel_x + 22.0,
+            y1: sel_y + 19.0,
+            color: ui::theme::ANNOTATION_PALETTE[4],
+            stroke_width: 3.8,
+        },
+        ui::annotation::Annotation::Rect {
+            x0: sel_x + 20.0,
+            y0: sel_y + 20.0,
+            x1: sel_x + 20.0,
+            y1: sel_y + 20.0,
+            color: ui::theme::ANNOTATION_PALETTE[0],
+            stroke_width: 3.8,
+        },
+        ui::annotation::Annotation::Ellipse {
+            x0: sel_x + 30.0,
+            y0: sel_y + 30.0,
+            x1: sel_x + 30.0,
+            y1: sel_y + 30.0,
+            color: ui::theme::ANNOTATION_PALETTE[3],
+            stroke_width: 3.8,
+        },
+        ui::annotation::Annotation::Pen {
+            points: vec![ui::annotation::PointF {
+                x: sel_x + 40.0,
+                y: sel_y + 40.0,
+            }],
+            color: ui::theme::ANNOTATION_PALETTE[1],
+            stroke_width: 3.8,
+        },
+        ui::annotation::Annotation::Text {
+            x: sel_x + 50.0,
+            y: sel_y + 50.0,
+            text: String::new(),
+            color: ui::theme::ANNOTATION_PALETTE[2],
+            font_size: 18.0,
+        },
+    ];
     let crop_local = capture::RectI {
         x: win_rect.x - bounds.x,
         y: win_rect.y - bounds.y,
         width: win_rect.width,
         height: win_rect.height,
     };
+    let _ = renderer.render_cropped_export(&sample_frame, crop_local, win_radius, &edge_drafts)?;
     let (exp_bgra, exp_w, exp_h) = renderer.render_cropped_export(
         &sample_frame,
         crop_local,
