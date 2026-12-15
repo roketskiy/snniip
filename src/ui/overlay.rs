@@ -237,10 +237,10 @@ pub fn open_capture_overlay(
             );
         }
 
-        let mut scrim_alpha = SpringValue::new(0.0, 280.0, 32.0);
+        let mut scrim_alpha = SpringValue::new(0.0, 28.0, 0.005);
         scrim_alpha.set_target(1.0);
-        let toolbar_alpha = SpringValue::new(0.0, 340.0, 34.0);
-        let toolbar_y_offset = SpringValue::new(10.0, 360.0, 34.0);
+        let toolbar_alpha = SpringValue::new(0.0, 28.0, 0.005);
+        let toolbar_y_offset = SpringValue::new(10.0, 28.0, 0.35);
 
         let state = Box::new(OverlayState {
             app_hwnd,
@@ -284,13 +284,37 @@ pub fn open_capture_overlay(
 impl OverlayState {
     fn ensure_anim_timer(&mut self, hwnd: HWND) {
         if !self.timer_running {
-            // SAFETY: Starts a 16ms (~60Hz) animation timer only while springs are moving.
+            // SAFETY: Starts an 8ms (~120Hz) animation timer while springs are moving.
             unsafe {
-                let _ = SetTimer(Some(hwnd), ANIM_TIMER_ID, 16, None);
+                let _ = SetTimer(Some(hwnd), ANIM_TIMER_ID, 8, None);
             }
             self.timer_running = true;
             self.clock.tick_dt();
         }
+    }
+
+    fn advance_animations(&mut self, hwnd: HWND) {
+        if !self.any_anim_active() {
+            self.stop_anim_timer_if_settled(hwnd);
+            return;
+        }
+        let dt = self.clock.tick_dt();
+        self.sel_spring.step(dt);
+        self.scrim_alpha.step(dt);
+        self.toolbar_alpha.step(dt);
+        self.toolbar_y_offset.step(dt);
+        self.stop_anim_timer_if_settled(hwnd);
+    }
+
+    fn any_anim_active(&self) -> bool {
+        self.sel_spring.x.is_active()
+            || self.sel_spring.y.is_active()
+            || self.sel_spring.w.is_active()
+            || self.sel_spring.h.is_active()
+            || self.sel_spring.radius.is_active()
+            || self.scrim_alpha.is_active()
+            || self.toolbar_alpha.is_active()
+            || self.toolbar_y_offset.is_active()
     }
 
     fn request_repaint(&mut self, hwnd: HWND) {
@@ -304,15 +328,7 @@ impl OverlayState {
     }
 
     fn stop_anim_timer_if_settled(&mut self, hwnd: HWND) {
-        let active = self.sel_spring.x.is_active()
-            || self.sel_spring.y.is_active()
-            || self.sel_spring.w.is_active()
-            || self.sel_spring.h.is_active()
-            || self.sel_spring.radius.is_active()
-            || self.scrim_alpha.is_active()
-            || self.toolbar_alpha.is_active()
-            || self.toolbar_y_offset.is_active();
-        if !active && self.timer_running {
+        if !self.any_anim_active() && self.timer_running {
             // SAFETY: Stops the animation timer as soon as all springs settle so idle CPU is 0%.
             unsafe {
                 let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
@@ -534,17 +550,16 @@ unsafe extern "system" fn overlay_wnd_proc(
             WM_PAINT => {
                 let _ = windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None);
                 state.dirty = false;
+                state.advance_animations(hwnd);
                 let _ = state.render_now();
                 LRESULT(0)
             }
             WM_TIMER => {
-                let dt = state.clock.tick_dt();
-                state.sel_spring.step(dt);
-                state.scrim_alpha.step(dt);
-                state.toolbar_alpha.step(dt);
-                state.toolbar_y_offset.step(dt);
-                state.request_repaint(hwnd);
-                state.stop_anim_timer_if_settled(hwnd);
+                if state.any_anim_active() {
+                    state.request_repaint(hwnd);
+                } else {
+                    state.stop_anim_timer_if_settled(hwnd);
+                }
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
@@ -559,6 +574,9 @@ unsafe extern "system" fn overlay_wnd_proc(
                         let hit = find_window_at(&state.windows, vx, vy);
                         let new_hwnd = hit.map(|w| w.hwnd_raw);
                         if new_hwnd != state.hovered_win_hwnd {
+                            if !state.any_anim_active() {
+                                state.clock.tick_dt();
+                            }
                             state.hovered_win_hwnd = new_hwnd;
                             if let Some(win) = hit {
                                 let r = if state.config.adapt_window_corners {

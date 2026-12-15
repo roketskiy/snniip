@@ -148,6 +148,7 @@ pub struct D2dRenderer {
     font_badge: IDWriteTextFormat,
     font_step: IDWriteTextFormat,
     font_text: IDWriteTextFormat,
+    font_tooltip: IDWriteTextFormat,
     stroke_round: ID2D1StrokeStyle,
     width: u32,
     height: u32,
@@ -336,6 +337,20 @@ impl D2dRenderer {
                 .map_err(|err| format!("CreateTextFormat(text) failed: {err}"))?;
             let _ = font_text.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 
+            let font_tooltip = dwrite_factory
+                .CreateTextFormat(
+                    w!("Microsoft YaHei UI"),
+                    None,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    11.5,
+                    w!("zh-CN"),
+                )
+                .map_err(|err| format!("CreateTextFormat(tooltip) failed: {err}"))?;
+            let _ = font_tooltip.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = font_tooltip.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
             let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
                 endCap: D2D1_CAP_STYLE_ROUND,
@@ -361,6 +376,7 @@ impl D2dRenderer {
                 font_badge,
                 font_step,
                 font_text,
+                font_tooltip,
                 stroke_round,
                 width,
                 height,
@@ -734,15 +750,15 @@ impl D2dRenderer {
                 self.draw_dimension_badge(state);
             }
 
+            if state.show_loupe {
+                self.draw_loupe(frame, state)?;
+            }
+
             if state.show_toolbar
                 && state.toolbar_alpha > 0.02
                 && let Some(layout) = state.toolbar_layout
             {
                 self.draw_toolbar(state, layout);
-            }
-
-            if state.show_loupe {
-                self.draw_loupe(frame, state)?;
             }
         }
         Ok(())
@@ -1127,6 +1143,87 @@ impl D2dRenderer {
                     }
                 }
             }
+
+            if let Some((tip_text, ax, ay, aw, ah)) =
+                layout.hovered_tooltip(state.toolbar_interaction)
+            {
+                self.draw_tooltip(state.theme, tip_text, ax, ay + dy, aw, ah, alpha, s);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_tooltip(
+        &self,
+        theme: MacTheme,
+        text: &str,
+        anchor_x: f32,
+        anchor_y: f32,
+        anchor_w: f32,
+        anchor_h: f32,
+        alpha: f32,
+        scale: f32,
+    ) {
+        let mut text_w = 0.0_f32;
+        for ch in text.chars() {
+            text_w += if ch.is_ascii() { 6.6 } else { 12.0 };
+        }
+        let tip_w = (text_w + 18.0) * scale;
+        let tip_h = 24.0 * scale;
+        let margin = 8.0 * scale;
+
+        let cx = anchor_x + anchor_w * 0.5;
+        let tx = (cx - tip_w * 0.5).clamp(margin, (self.width as f32 - tip_w - margin).max(margin));
+        let above_y = anchor_y - tip_h - 8.0 * scale;
+        let ty = if above_y >= margin {
+            above_y
+        } else {
+            (anchor_y + anchor_h + 8.0 * scale).min(self.height as f32 - tip_h - margin)
+        };
+
+        let sh_rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: tx,
+                top: ty + 2.0 * scale,
+                right: tx + tip_w,
+                bottom: ty + tip_h + 3.0 * scale,
+            },
+            radiusX: 7.0 * scale,
+            radiusY: 7.0 * scale,
+        };
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: tx,
+                top: ty,
+                right: tx + tip_w,
+                bottom: ty + tip_h,
+            },
+            radiusX: 7.0 * scale,
+            radiusY: 7.0 * scale,
+        };
+
+        // SAFETY: Called within active `BeginDraw`/`EndDraw`, reusing `self.solid_brush`.
+        unsafe {
+            self.set_brush_alpha(theme.shadow_contact, alpha);
+            self.d2d_context
+                .FillRoundedRectangle(&sh_rr, &self.solid_brush);
+            self.set_brush_alpha(theme.badge_bg, alpha);
+            self.d2d_context
+                .FillRoundedRectangle(&rr, &self.solid_brush);
+            self.set_brush_alpha(theme.badge_border, alpha);
+            self.d2d_context
+                .DrawRoundedRectangle(&rr, &self.solid_brush, 1.0, None);
+            self.set_brush_alpha(theme.badge_text, alpha);
+
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            self.d2d_context.DrawText(
+                &wide,
+                &self.font_tooltip,
+                &rr.rect,
+                &self.solid_brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
         }
     }
 

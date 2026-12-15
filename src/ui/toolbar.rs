@@ -120,7 +120,7 @@ impl ToolbarLayout {
         }
 
         let margin = 12.0 * s;
-        let desired_x = (sel_x + sel_w - content_w).max(sel_x);
+        let desired_x = sel_x + (sel_w - content_w) * 0.5;
         let bar_x = desired_x.clamp(margin, (screen_w - content_w - margin).max(margin));
 
         let show_props = active_tool.is_some();
@@ -159,7 +159,8 @@ impl ToolbarLayout {
 
         let prop_bar = if show_props {
             let prop_w = 276.0 * s;
-            let prop_x = bar_x.clamp(margin, (screen_w - prop_w - margin).max(margin));
+            let prop_x = (bar_x + (content_w - prop_w) * 0.5)
+                .clamp(margin, (screen_w - prop_w - margin).max(margin));
             let prop_y = bar_y + bar_h + prop_gap;
             let wt_w = 26.0 * s;
             let wt_h = 24.0 * s;
@@ -259,6 +260,82 @@ impl ToolbarLayout {
             return px >= prop.x && px <= prop.x + prop.w && py >= prop.y && py <= prop.y + prop.h;
         }
         false
+    }
+
+    /// Returns the tooltip text and anchor bounds `(text, x, y, w, h)` for the currently hovered item.
+    #[must_use]
+    pub fn hovered_tooltip(
+        &self,
+        interaction: ToolbarInteraction,
+    ) -> Option<(&'static str, f32, f32, f32, f32)> {
+        if let Some(btn_id) = interaction.hovered_btn
+            && let Some(btn) = self.buttons.iter().find(|b| b.id == btn_id)
+        {
+            return Some((button_tooltip(btn_id), btn.x, btn.y, btn.w, btn.h));
+        }
+        if let Some(prop_hit) = interaction.hovered_prop
+            && let Some(prop) = &self.prop_bar
+        {
+            match prop_hit {
+                PropertyHit::Weight(target_w) => {
+                    for &(w, x, y, bw, bh) in &prop.weights {
+                        if w == target_w {
+                            return Some((property_tooltip(prop_hit), x, y, bw, bh));
+                        }
+                    }
+                }
+                PropertyHit::Color(target_idx) => {
+                    for &(idx, cx, cy, r) in &prop.swatches {
+                        if idx == target_idx {
+                            return Some((
+                                property_tooltip(prop_hit),
+                                cx - r,
+                                cy - r,
+                                r * 2.0,
+                                r * 2.0,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Returns a concise Chinese tooltip label (with shortcut) for each toolbar button.
+#[must_use]
+pub const fn button_tooltip(id: ToolbarButtonId) -> &'static str {
+    match id {
+        ToolbarButtonId::ToolRect => "矩形",
+        ToolbarButtonId::ToolEllipse => "椭圆",
+        ToolbarButtonId::ToolArrow => "箭头",
+        ToolbarButtonId::ToolPen => "画笔",
+        ToolbarButtonId::ToolMosaic => "马赛克",
+        ToolbarButtonId::ToolStep => "序号",
+        ToolbarButtonId::ToolText => "文字",
+        ToolbarButtonId::Undo => "撤销 (Ctrl+Z)",
+        ToolbarButtonId::Redo => "重做 (Ctrl+Y)",
+        ToolbarButtonId::Pin => "贴图置顶 (Ctrl+T)",
+        ToolbarButtonId::Save => "另存为 (Ctrl+S)",
+        ToolbarButtonId::Cancel => "取消 (Esc)",
+        ToolbarButtonId::CopyConfirm => "复制 (Enter)",
+    }
+}
+
+/// Returns a concise Chinese tooltip label for secondary property controls.
+#[must_use]
+pub const fn property_tooltip(hit: PropertyHit) -> &'static str {
+    match hit {
+        PropertyHit::Weight(StrokeWeight::Thin) => "细线条",
+        PropertyHit::Weight(StrokeWeight::Medium) => "中线条",
+        PropertyHit::Weight(StrokeWeight::Thick) => "粗线条",
+        PropertyHit::Color(0) => "苹果红",
+        PropertyHit::Color(1) => "活力橙",
+        PropertyHit::Color(2) => "明黄色",
+        PropertyHit::Color(3) => "翡翠绿",
+        PropertyHit::Color(4) => "经典蓝",
+        PropertyHit::Color(_) => "陶瓷白",
     }
 }
 

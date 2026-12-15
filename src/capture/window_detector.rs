@@ -20,18 +20,25 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::EnumWindows;
 use windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE;
 use windows::Win32::UI::WindowsAndMessaging::GWL_STYLE;
+use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+use windows::Win32::UI::WindowsAndMessaging::GetLayeredWindowAttributes;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowLongW;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 use windows::Win32::UI::WindowsAndMessaging::IsIconic;
 use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
+use windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA;
 use windows::Win32::UI::WindowsAndMessaging::WS_CAPTION;
+use windows::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED;
 use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW;
+use windows::Win32::UI::WindowsAndMessaging::WS_EX_TRANSPARENT;
 use windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME;
 use windows_core::BOOL;
 
 use super::frame::RectI;
+use crate::win32::ScreenBounds;
+use crate::win32::dpi::virtual_screen_bounds;
 use crate::win32::dpi::window_dpi_scale;
 
 /// Detected top-level desktop window in front-to-back Z-order.
@@ -44,6 +51,7 @@ pub struct DetectedWindow {
 
 struct EnumContext {
     self_pid: u32,
+    bounds: ScreenBounds,
     windows: Vec<DetectedWindow>,
 }
 
@@ -53,6 +61,7 @@ pub fn detect_windows() -> Vec<DetectedWindow> {
     // SAFETY: `GetCurrentProcessId` takes no pointers; `EnumWindows` invokes `enum_proc` synchronously.
     let mut ctx = EnumContext {
         self_pid: unsafe { GetCurrentProcessId() },
+        bounds: virtual_screen_bounds(),
         windows: Vec::with_capacity(32),
     };
     let lparam = LPARAM((&raw mut ctx) as isize);
@@ -143,8 +152,31 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         }
 
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+        if (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0)) != 0 {
             return BOOL(1);
+        }
+        if (ex_style & WS_EX_LAYERED.0) != 0 {
+            let mut alpha: u8 = 255;
+            let mut flags =
+                windows::Win32::UI::WindowsAndMessaging::LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+            if GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok()
+                && (flags & LWA_ALPHA).0 != 0
+                && alpha == 0
+            {
+                return BOOL(1);
+            }
+        }
+
+        let mut cls_buf = [0_u16; 64];
+        let cls_len = GetClassNameW(hwnd, &mut cls_buf);
+        if cls_len > 0 {
+            let cls_name = String::from_utf16_lossy(&cls_buf[..cls_len as usize]);
+            if matches!(
+                cls_name.as_str(),
+                "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow"
+            ) {
+                return BOOL(1);
+            }
         }
 
         let mut cloaked: u32 = 0;
@@ -182,7 +214,11 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
             y: frame.top,
             width,
             height,
-        };
+        }
+        .clamp_to(ctx.bounds);
+        if rect.width < 24 || rect.height < 24 {
+            return BOOL(1);
+        }
         let corner_radius = window_corner_radius(hwnd, rect);
         ctx.windows.push(DetectedWindow {
             hwnd_raw: hwnd.0 as isize,

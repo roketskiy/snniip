@@ -1,4 +1,4 @@
-//! Critically damped spring animations and high-resolution QPC clock.
+//! Critically damped exponential easing springs and high-resolution QPC clock.
 
 use windows::Win32::System::Performance::QueryPerformanceCounter;
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
@@ -46,26 +46,24 @@ impl Default for QpcClock {
     }
 }
 
-/// Critically damped 1D spring for smooth, natural Mac-like micro-interactions.
+/// Unconditionally stable exponential-damping spring for snappy Mac-style micro-interactions.
 #[derive(Clone, Copy, Debug)]
 pub struct SpringValue {
     pub value: f32,
     pub target: f32,
-    pub velocity: f32,
-    pub stiffness: f32,
-    pub damping: f32,
+    pub speed: f32,
+    pub epsilon: f32,
 }
 
 impl SpringValue {
     /// Creates a settled spring initialized at `initial`.
     #[must_use]
-    pub const fn new(initial: f32, stiffness: f32, damping: f32) -> Self {
+    pub const fn new(initial: f32, speed: f32, epsilon: f32) -> Self {
         Self {
             value: initial,
             target: initial,
-            velocity: 0.0,
-            stiffness,
-            damping,
+            speed,
+            epsilon,
         }
     }
 
@@ -74,23 +72,23 @@ impl SpringValue {
         self.target = target;
     }
 
-    /// Snaps immediately to `value` and clears velocity.
+    /// Snaps immediately to `value`.
     pub fn snap(&mut self, value: f32) {
         self.value = value;
         self.target = value;
-        self.velocity = 0.0;
     }
 
     /// Advances the spring by `dt` seconds. Returns `true` if still animating.
     pub fn step(&mut self, dt: f32) -> bool {
-        let displacement = self.value - self.target;
-        let force = -self.stiffness * displacement - self.damping * self.velocity;
-        self.velocity += force * dt;
-        self.value += self.velocity * dt;
-
-        if (self.value - self.target).abs() < 0.02 && self.velocity.abs() < 0.05 {
+        let diff = self.target - self.value;
+        if diff.abs() <= self.epsilon {
             self.value = self.target;
-            self.velocity = 0.0;
+            return false;
+        }
+        let alpha = 1.0 - (-self.speed * dt).exp();
+        self.value += diff * alpha;
+        if (self.target - self.value).abs() <= self.epsilon {
+            self.value = self.target;
             false
         } else {
             true
@@ -100,11 +98,11 @@ impl SpringValue {
     /// Returns whether the spring has not yet settled at its target.
     #[must_use]
     pub fn is_active(self) -> bool {
-        (self.value - self.target).abs() >= 0.02 || self.velocity.abs() >= 0.05
+        (self.target - self.value).abs() > self.epsilon
     }
 }
 
-/// Critically damped animated rectangle + corner radius for smooth window snapping.
+/// Animated rectangle + corner radius for crisp, responsive window snapping.
 #[derive(Clone, Copy, Debug)]
 pub struct SpringRect {
     pub x: SpringValue,
@@ -118,14 +116,14 @@ impl SpringRect {
     /// Creates a spring rectangle initialized at `(x, y, w, h, radius)`.
     #[must_use]
     pub const fn new(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Self {
-        let k = 420.0;
-        let c = 38.0;
+        let speed = 32.0;
+        let eps = 0.35;
         Self {
-            x: SpringValue::new(x, k, c),
-            y: SpringValue::new(y, k, c),
-            w: SpringValue::new(w, k, c),
-            h: SpringValue::new(h, k, c),
-            radius: SpringValue::new(radius, k, c),
+            x: SpringValue::new(x, speed, eps),
+            y: SpringValue::new(y, speed, eps),
+            w: SpringValue::new(w, speed, eps),
+            h: SpringValue::new(h, speed, eps),
+            radius: SpringValue::new(radius, speed, 0.25),
         }
     }
 
