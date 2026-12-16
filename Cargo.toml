@@ -1,6 +1,6 @@
 [package]
 name = "snniip"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Ultra-lightweight, zero-latency Mac-style micro-skeuomorphic screenshot tool for Windows"
 
