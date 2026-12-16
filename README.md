@@ -10,6 +10,20 @@
 
 ## 简体中文
 
+### 界面预览
+
+| 首次使用欢迎页（浅色陶瓷 · 中文） | 首次使用欢迎页（深色玻璃 · English） |
+| :---: | :---: |
+| ![欢迎页浅色](docs/screenshots/welcome-zh-light.png) | ![欢迎页深色](docs/screenshots/welcome-en-dark.png) |
+
+| 设置中心（浅色陶瓷 · 中文） | 设置中心（深色玻璃 · English） |
+| :---: | :---: |
+| ![设置页浅色](docs/screenshots/settings-zh-light.png) | ![设置页深色](docs/screenshots/settings-en-dark.png) |
+
+| 自绘托盘右键菜单（浅色 / 深色） | 启动通知 Toast & 圆角标注重绘效果 |
+| :---: | :---: |
+| ![托盘菜单浅色](docs/screenshots/tray-menu-zh-light.png) ![托盘菜单深色](docs/screenshots/tray-menu-en-dark.png) | ![就绪通知浅色](docs/screenshots/toast-light.png)<br>![就绪通知深色](docs/screenshots/toast-dark.png)<br><br>![Win11圆角标注效果](docs/screenshots/annotated-capture.png) |
+
 ### 核心特性
 
 - **极致轻量与零轮询后台**：采用进程隔离架构——常驻系统托盘的宿主进程完全不加载 D3D11 / DXGI / Direct2D 图形驱动，空闲私有工作集仅约 **0.13 MB**；截图遮罩、设置页与向导界面均以按需拉起的短生命周期硬件加速进程运行，用完即释放。
@@ -60,7 +74,7 @@
 
 ### 使用方式与从源码构建
 
-- **直接运行**：启动编译后的 `snniip.exe` 即可。首次启动会自动弹出欢迎向导，可快速设置语言、截图快捷键、保存目录、外观主题及开机自启动。
+- **直接运行**：前往 GitHub Releases 下载本地打包发布的单文件 `snniip.exe`，双击即可运行。首次启动会自动弹出欢迎向导，可快速设置语言、截图快捷键、保存目录、外观主题及开机自启动。
 - **从源码构建（需 Rust 工具链与 Windows 10/11）**：
   ```bash
   cargo build --release
@@ -74,6 +88,20 @@
 ---
 
 ## English
+
+### UI Showcase
+
+| First-Run Setup (Light · 中文) | First-Run Setup (Dark · English) |
+| :---: | :---: |
+| ![Welcome Light](docs/screenshots/welcome-zh-light.png) | ![Welcome Dark](docs/screenshots/welcome-en-dark.png) |
+
+| Settings (Light · 中文) | Settings (Dark · English) |
+| :---: | :---: |
+| ![Settings Light](docs/screenshots/settings-zh-light.png) | ![Settings Dark](docs/screenshots/settings-en-dark.png) |
+
+| Custom Tray Menu (Light / Dark) | Toast Notification & Win11 Rounded Annotation Export |
+| :---: | :---: |
+| ![Tray Menu Light](docs/screenshots/tray-menu-zh-light.png) ![Tray Menu Dark](docs/screenshots/tray-menu-en-dark.png) | ![Toast Light](docs/screenshots/toast-light.png)<br>![Toast Dark](docs/screenshots/toast-dark.png)<br><br>![Annotated Win11 Capture](docs/screenshots/annotated-capture.png) |
 
 ### Key Highlights
 
@@ -125,7 +153,7 @@
 
 ### Usage & Building from Source
 
-- **Run Directly**: Launch `snniip.exe`. On first launch, the **First-Run Setup** wizard lets you pick your language, capture shortcut, default save folder, appearance, and startup preference.
+- **Run Directly**: Download the locally built `snniip.exe` from GitHub Releases and launch it. On first launch, the **First-Run Setup** wizard lets you pick your language, capture shortcut, default save folder, appearance, and startup preference.
 - **Build from Source** (requires Rust toolchain on Windows 10/11):
   ```bash
   cargo build --release
