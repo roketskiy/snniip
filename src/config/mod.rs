@@ -5,4 +5,5 @@ pub mod settings;
 
 pub use hotkey::HotkeySpec;
 pub use settings::AppConfig;
+pub use settings::Language;
 pub use settings::ThemeMode;

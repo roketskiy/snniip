@@ -125,13 +125,16 @@ use windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST;
 use windows::Win32::UI::WindowsAndMessaging::WS_POPUP;
 use windows::core::w;
 
+use crate::config::Language;
 use crate::config::ThemeMode;
+use crate::i18n::pick;
 use crate::win32::TrayCommand;
 use crate::win32::dpi::window_dpi_scale;
 
 const ITEM_COUNT: usize = 6;
 const SHADOW_PAD: f32 = 11.0;
-const CARD_W: f32 = 186.0;
+const CARD_W_ZH: f32 = 186.0;
+const CARD_W_EN: f32 = 212.0;
 const CARD_PAD_Y: f32 = 4.0;
 const ROW_H: f32 = 28.0;
 const SEP_H: f32 = 7.0;
@@ -294,6 +297,7 @@ unsafe extern "system" fn keyboard_ll_proc(code: i32, wparam: WPARAM, lparam: LP
 pub fn show_tray_menu(
     _owner_hwnd: HWND,
     theme: ThemeMode,
+    language: Language,
     hotkey_label: &str,
     auto_start: bool,
 ) -> Option<TrayCommand> {
@@ -336,6 +340,7 @@ pub fn show_tray_menu(
         let scale = window_dpi_scale(hwnd).max(1.0);
         let mut state = build_menu_state(
             theme,
+            language,
             hotkey_label,
             auto_start,
             scale,
@@ -360,7 +365,7 @@ pub fn show_tray_menu(
         };
 
         let pad = (SHADOW_PAD * scale).round() as i32;
-        let card_w = (CARD_W * scale).round() as i32;
+        let card_w = state.win_w - pad * 2;
         let card_h = state.win_h - pad * 2;
         let mut card_x = cursor.x;
         if card_x + card_w > work.right - 6 {
@@ -432,6 +437,7 @@ pub fn show_tray_menu(
 /// Renders an unpremultiplied BGRA preview image of the tray menu for deterministic E2E verification.
 pub fn render_tray_menu_preview(
     theme: ThemeMode,
+    language: Language,
     hotkey_label: &str,
     auto_start: bool,
     hovered: Option<usize>,
@@ -439,6 +445,7 @@ pub fn render_tray_menu_preview(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     let mut state = build_menu_state(
         theme,
+        language,
         hotkey_label,
         auto_start,
         scale.max(1.0),
@@ -460,6 +467,7 @@ pub fn render_tray_menu_preview(
 
 fn build_menu_state(
     theme: ThemeMode,
+    language: Language,
     hotkey_label: &str,
     auto_start: bool,
     scale: f32,
@@ -470,7 +478,11 @@ fn build_menu_state(
     let pad_y = (CARD_PAD_Y * scale).round() as i32;
     let row_h = (ROW_H * scale).round() as i32;
     let sep_h = (SEP_H * scale).round() as i32;
-    let card_w = (CARD_W * scale).round() as i32;
+    let logical_w = match language {
+        Language::Zh => CARD_W_ZH,
+        Language::En => CARD_W_EN,
+    };
+    let card_w = (logical_w * scale).round() as i32;
 
     let mut y = pad + pad_y;
     let mut items = Vec::with_capacity(ITEM_COUNT);
@@ -500,7 +512,7 @@ fn build_menu_state(
         &mut items,
         &mut y,
         TrayCommand::CaptureNow,
-        "立即截图",
+        pick(language, "立即截图", "Capture Now"),
         hotkey_label.to_owned(),
         MenuIcon::Capture,
         false,
@@ -510,7 +522,7 @@ fn build_menu_state(
         &mut items,
         &mut y,
         TrayCommand::CaptureDelayed3s,
-        "延迟 3 秒截图",
+        pick(language, "延迟 3 秒截图", "Capture in 3s"),
         String::new(),
         MenuIcon::Delay,
         false,
@@ -523,7 +535,7 @@ fn build_menu_state(
         &mut items,
         &mut y,
         TrayCommand::OpenSaveDir,
-        "打开保存目录",
+        pick(language, "打开保存目录", "Open Save Folder"),
         String::new(),
         MenuIcon::Folder,
         false,
@@ -533,7 +545,7 @@ fn build_menu_state(
         &mut items,
         &mut y,
         TrayCommand::OpenSettings,
-        "设置",
+        pick(language, "设置", "Settings"),
         String::new(),
         MenuIcon::Settings,
         false,
@@ -543,7 +555,7 @@ fn build_menu_state(
         &mut items,
         &mut y,
         TrayCommand::ToggleAutoStart,
-        "开机自启动",
+        pick(language, "开机自启动", "Launch at Startup"),
         String::new(),
         MenuIcon::AutoStart,
         auto_start,
@@ -556,7 +568,7 @@ fn build_menu_state(
         &mut items,
         &mut y,
         TrayCommand::Exit,
-        "退出 Snniip",
+        pick(language, "退出 Snniip", "Quit Snniip"),
         String::new(),
         MenuIcon::Exit,
         false,

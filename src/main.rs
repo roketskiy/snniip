@@ -3,6 +3,7 @@
 mod app;
 mod capture;
 mod config;
+mod i18n;
 mod ui;
 mod win32;
 
@@ -285,6 +286,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     let light_state = ui::d2d_renderer::OverlayRenderState {
         monitors: &monitors,
         theme: ui::theme::MacTheme::for_mode(config::ThemeMode::Light),
+        language: config::Language::Zh,
         scrim_alpha: 1.0,
         toolbar_alpha: 1.0,
         toolbar_y_offset: 0.0,
@@ -418,6 +420,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         hotkey: custom_hk,
         save_dir: custom_dir.clone(),
         theme: config::ThemeMode::Dark,
+        language: config::Language::En,
         adapt_window_corners: true,
         auto_save_on_copy: true,
         auto_start: false,
@@ -425,7 +428,10 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     };
     cfg.save_to(&cfg_path)?;
     let reloaded = config::AppConfig::load_from(&cfg_path);
-    if reloaded.hotkey != custom_hk || reloaded.save_dir != custom_dir {
+    if reloaded.hotkey != custom_hk
+        || reloaded.save_dir != custom_dir
+        || reloaded.language != config::Language::En
+    {
         return Err("custom config round-trip mismatch".to_owned());
     }
 
@@ -450,6 +456,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     for i in 0..20_usize {
         let _ = ui::tray_menu::render_tray_menu_preview(
             config::ThemeMode::Light,
+            config::Language::Zh,
             "Alt+A",
             true,
             Some(i % 6),
@@ -460,6 +467,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
 
     let (tm_light, tm_lw, tm_lh) = ui::tray_menu::render_tray_menu_preview(
         config::ThemeMode::Light,
+        config::Language::Zh,
         "Alt+A",
         true,
         Some(0),
@@ -473,6 +481,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     )?;
     let (tm_dark, tm_dw, tm_dh) = ui::tray_menu::render_tray_menu_preview(
         config::ThemeMode::Dark,
+        config::Language::En,
         "Alt+A",
         true,
         Some(5),
@@ -480,6 +489,12 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     )?;
     capture::save_bgra_png(
         &out_dir.join("e2e_tray_menu_dark.png"),
+        &tm_dark,
+        tm_dw,
+        tm_dh,
+    )?;
+    capture::save_bgra_png(
+        &out_dir.join("e2e_tray_menu_en.png"),
         &tm_dark,
         tm_dw,
         tm_dh,
@@ -809,6 +824,7 @@ fn verify_interactive_pin(bgra: &[u8], w: u32, h: u32, save_dir: &Path) -> Resul
     let host = create_e2e_host_hwnd(&mut events)?;
     let pin_hwnd = ui::pin_window::spawn_pin_window(
         host,
+        config::Language::Zh,
         save_dir.to_path_buf(),
         bgra.to_vec(),
         w,
@@ -879,6 +895,8 @@ fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> R
 
     let (dark_x, dark_y) = ui::settings_window::theme_dark_button_center(cw, ch, scale);
     send_click(sh, dark_x, dark_y);
+    let (en_x, en_y) = ui::settings_window::language_en_button_center(cw, ch, scale);
+    send_click(sh, en_x, en_y);
     for _ in 0..16 {
         std::thread::sleep(std::time::Duration::from_millis(20));
         pump_messages();
@@ -887,6 +905,7 @@ fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> R
     let snap_dark = capture::capture_virtual_screen(bounds)?;
     let (d_bgra, d_w, d_h) = snap_dark.crop_bgra(win_rect);
     capture::save_bgra_png(&out_dir.join("e2e_settings_dark.png"), &d_bgra, d_w, d_h)?;
+    capture::save_bgra_png(&out_dir.join("e2e_settings_en.png"), &d_bgra, d_w, d_h)?;
 
     let (reset_x, reset_y) = ui::settings_window::reset_button_center(cw, ch, scale);
     send_click(sh, reset_x, reset_y);
@@ -941,6 +960,8 @@ fn verify_interactive_welcome(out_dir: &Path, bounds: win32::ScreenBounds) -> Re
 
     let (dark_x, dark_y) = ui::welcome_window::theme_dark_button_center(cw, ch, scale);
     send_click(wh, dark_x, dark_y);
+    let (en_x, en_y) = ui::welcome_window::language_en_button_center(cw, ch, scale);
+    send_click(wh, en_x, en_y);
     for _ in 0..16 {
         std::thread::sleep(std::time::Duration::from_millis(20));
         pump_messages();
@@ -949,6 +970,7 @@ fn verify_interactive_welcome(out_dir: &Path, bounds: win32::ScreenBounds) -> Re
     let snap_dark = capture::capture_virtual_screen(bounds)?;
     let (d_bgra, d_w, d_h) = snap_dark.crop_bgra(win_rect);
     capture::save_bgra_png(&out_dir.join("e2e_welcome_dark.png"), &d_bgra, d_w, d_h)?;
+    capture::save_bgra_png(&out_dir.join("e2e_welcome_en.png"), &d_bgra, d_w, d_h)?;
 
     let (start_x, start_y) = ui::welcome_window::start_button_center(cw, ch, scale);
     send_click(wh, start_x, start_y);
@@ -961,10 +983,13 @@ fn verify_interactive_welcome(out_dir: &Path, bounds: win32::ScreenBounds) -> Re
     let finished = events
         .welcome_finished_cfg
         .ok_or_else(|| "interactive welcome window did not emit WM_WELCOME_FINISHED".to_owned())?;
-    if !finished.onboarding_completed || finished.theme != config::ThemeMode::Dark {
+    if !finished.onboarding_completed
+        || finished.theme != config::ThemeMode::Dark
+        || finished.language != config::Language::En
+    {
         return Err(format!(
-            "unexpected welcome finished config: onboarding_completed={}, theme={:?}",
-            finished.onboarding_completed, finished.theme
+            "unexpected welcome finished config: onboarding_completed={}, theme={:?}, language={:?}",
+            finished.onboarding_completed, finished.theme, finished.language
         ));
     }
     if !events.welcome_closed {
@@ -1049,8 +1074,13 @@ fn verify_tray_menu_no_activate_and_auto_dismiss() -> Result<(), String> {
     });
 
     let t0 = std::time::Instant::now();
-    let chosen =
-        ui::tray_menu::show_tray_menu(sim_overflow, config::ThemeMode::Light, "Alt+A", false);
+    let chosen = ui::tray_menu::show_tray_menu(
+        sim_overflow,
+        config::ThemeMode::Light,
+        config::Language::Zh,
+        "Alt+A",
+        false,
+    );
     let elapsed_ms = t0.elapsed().as_millis();
     let _ = bg.join();
 

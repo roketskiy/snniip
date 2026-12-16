@@ -102,6 +102,7 @@ use super::toolbar::button_to_tool;
 use crate::capture::CapturedFrame;
 use crate::capture::RectI;
 use crate::capture::apply_rounded_mask_bgra;
+use crate::config::Language;
 use crate::win32::ScreenBounds;
 use crate::win32::dpi::MonitorLayout;
 
@@ -109,6 +110,7 @@ use crate::win32::dpi::MonitorLayout;
 pub struct OverlayRenderState<'a> {
     pub monitors: &'a MonitorLayout,
     pub theme: MacTheme,
+    pub language: Language,
     pub scrim_alpha: f32,
     pub toolbar_alpha: f32,
     pub toolbar_y_offset: f32,
@@ -1260,7 +1262,7 @@ impl D2dRenderer {
             }
 
             if let Some((tip_text, ax, ay, aw, ah)) =
-                layout.hovered_tooltip(state.toolbar_interaction)
+                layout.hovered_tooltip(state.toolbar_interaction, state.language)
             {
                 self.draw_tooltip(
                     state.theme,

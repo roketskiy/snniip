@@ -705,6 +705,7 @@ impl OverlayState {
             let state = OverlayRenderState {
                 monitors: &self.monitors,
                 theme: self.theme,
+                language: self.config.language,
                 scrim_alpha: self.scrim_alpha.value,
                 toolbar_alpha: self.toolbar_alpha.value,
                 toolbar_y_offset: self.toolbar_y_offset.value,
@@ -1614,8 +1615,12 @@ fn perform_save_and_close(hwnd: HWND, state: &mut OverlayState) {
             .map(|d| d.as_secs())
             .unwrap_or(0)
     );
-    if let Ok(Some(path)) = save_png_dialog(hwnd, &state.config.save_dir, &default_name)
-        && save_bgra_png(&path, &bgra, w, h).is_ok()
+    if let Ok(Some(path)) = save_png_dialog(
+        hwnd,
+        &state.config.save_dir,
+        &default_name,
+        state.config.language,
+    ) && save_bgra_png(&path, &bgra, w, h).is_ok()
     {
         state.finish(
             hwnd,

@@ -24,8 +24,15 @@ use windows::core::HSTRING;
 use windows::core::PCWSTR;
 use windows::core::w;
 
+use crate::config::Language;
+use crate::i18n::pick;
+
 /// Opens the native folder selection dialog and returns the chosen path, or `None` if cancelled.
-pub fn pick_folder(owner: HWND, initial_dir: &Path) -> Result<Option<PathBuf>, String> {
+pub fn pick_folder(
+    owner: HWND,
+    initial_dir: &Path,
+    language: Language,
+) -> Result<Option<PathBuf>, String> {
     // SAFETY: Creates and drives an `IFileOpenDialog` instance on a COM STA thread.
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)
@@ -36,8 +43,13 @@ pub fn pick_folder(owner: HWND, initial_dir: &Path) -> Result<Option<PathBuf>, S
         dialog
             .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
             .map_err(|err| format!("SetOptions failed: {err}"))?;
+        let title_w = HSTRING::from(pick(
+            language,
+            "选择截图默认保存文件夹",
+            "Choose Default Screenshot Folder",
+        ));
         dialog
-            .SetTitle(w!("选择截图默认保存文件夹"))
+            .SetTitle(PCWSTR(title_w.as_ptr()))
             .map_err(|err| format!("SetTitle failed: {err}"))?;
 
         let folder_wide = HSTRING::from(initial_dir.as_os_str());
@@ -73,6 +85,7 @@ pub fn save_png_dialog(
     owner: HWND,
     initial_dir: &Path,
     default_filename: &str,
+    language: Language,
 ) -> Result<Option<PathBuf>, String> {
     // SAFETY: Creates and drives an `IFileSaveDialog` instance on a COM STA thread.
     unsafe {
@@ -85,8 +98,9 @@ pub fn save_png_dialog(
             .SetOptions(options | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM)
             .map_err(|err| format!("SetOptions failed: {err}"))?;
 
+        let filter_name = HSTRING::from(pick(language, "PNG 图片 (*.png)", "PNG Image (*.png)"));
         let filter = [COMDLG_FILTERSPEC {
-            pszName: w!("PNG 图片 (*.png)"),
+            pszName: PCWSTR(filter_name.as_ptr()),
             pszSpec: w!("*.png"),
         }];
         dialog

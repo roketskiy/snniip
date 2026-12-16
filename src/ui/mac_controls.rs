@@ -51,11 +51,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::core::w;
 use windows_numerics::Vector2;
 
+use crate::config::Language;
 use crate::config::ThemeMode;
 use crate::config::hotkey::MOD_MASK_ALT;
 use crate::config::hotkey::MOD_MASK_CTRL;
 use crate::config::hotkey::MOD_MASK_SHIFT;
 use crate::config::hotkey::MOD_MASK_WIN;
+use crate::i18n::pick;
 
 /// Icon badge category rendered on the left side of setting/setup rows.
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +67,7 @@ pub enum BadgeKind {
     RoundedWindow,
     AutoArchive,
     Appearance,
+    Language,
     AutoStart,
 }
 
@@ -585,6 +588,7 @@ pub unsafe fn draw_row_meta(
         BadgeKind::RoundedWindow => (rgba(155, 107, 255, 1.0), rgba(110, 60, 230, 1.0)),
         BadgeKind::AutoArchive => (rgba(52, 199, 89, 1.0), rgba(28, 156, 62, 1.0)),
         BadgeKind::Appearance => (rgba(94, 92, 230, 1.0), rgba(62, 60, 194, 1.0)),
+        BadgeKind::Language => (rgba(48, 176, 199, 1.0), rgba(16, 128, 166, 1.0)),
         BadgeKind::AutoStart => (rgba(255, 94, 87, 1.0), rgba(217, 56, 50, 1.0)),
     };
 
@@ -817,6 +821,55 @@ unsafe fn draw_badge_glyph(
                 };
                 rt.FillEllipse(&e_inner, br);
             }
+            BadgeKind::Language => {
+                // Crisp wireframe globe badge glyph.
+                let r = 6.0 * s;
+                let outer = D2D1_ELLIPSE {
+                    point: Vector2 { X: cx, Y: cy },
+                    radiusX: r,
+                    radiusY: r,
+                };
+                rt.DrawEllipse(&outer, br, sw, None);
+                let meridian = D2D1_ELLIPSE {
+                    point: Vector2 { X: cx, Y: cy },
+                    radiusX: r * 0.48,
+                    radiusY: r,
+                };
+                rt.DrawEllipse(&meridian, br, sw * 0.85, None);
+                rt.DrawLine(
+                    Vector2 { X: cx - r, Y: cy },
+                    Vector2 { X: cx + r, Y: cy },
+                    br,
+                    sw * 0.85,
+                    None,
+                );
+                rt.DrawLine(
+                    Vector2 {
+                        X: cx - r * 0.82,
+                        Y: cy - r * 0.45,
+                    },
+                    Vector2 {
+                        X: cx + r * 0.82,
+                        Y: cy - r * 0.45,
+                    },
+                    br,
+                    sw * 0.75,
+                    None,
+                );
+                rt.DrawLine(
+                    Vector2 {
+                        X: cx - r * 0.82,
+                        Y: cy + r * 0.45,
+                    },
+                    Vector2 {
+                        X: cx + r * 0.82,
+                        Y: cy + r * 0.45,
+                    },
+                    br,
+                    sw * 0.75,
+                    None,
+                );
+            }
             BadgeKind::AutoStart => {
                 let path = factory.CreatePathGeometry().map_err(|e| format!("{e}"))?;
                 let sink = path.Open().map_err(|e| format!("{e}"))?;
@@ -865,6 +918,7 @@ pub unsafe fn draw_hotkey_box(
     hotkey_label: &str,
     recording: bool,
     hovered: bool,
+    language: Language,
     p: &SettingsPalette,
     br_accent: &ID2D1SolidColorBrush,
     br_text: &ID2D1SolidColorBrush,
@@ -911,7 +965,13 @@ pub unsafe fn draw_hotkey_box(
             };
             rt.DrawRoundedRectangle(&outer, &glow_br, 2.5 * s, None);
             rt.DrawRoundedRectangle(&rr, br_accent, 1.5 * s, None);
-            draw_text(rt, fmt_keycap, br_accent, rect, "请按下组合键...");
+            draw_text(
+                rt,
+                fmt_keycap,
+                br_accent,
+                rect,
+                pick(language, "请按下组合键...", "Press shortcut..."),
+            );
             return Ok(());
         }
 
@@ -978,7 +1038,13 @@ pub unsafe fn draw_hotkey_box(
             cur_x += *w + gap;
         }
         if parts.is_empty() {
-            draw_text(rt, fmt_keycap, br_sub, rect, "未设置");
+            draw_text(
+                rt,
+                fmt_keycap,
+                br_sub,
+                rect,
+                pick(language, "未设置", "Not Set"),
+            );
         }
     }
     Ok(())
@@ -1100,33 +1166,26 @@ pub unsafe fn draw_skeuo_button(
     Ok(())
 }
 
-/// Draws an animated Mac segmented theme switcher (`浅色陶瓷` / `深色玻璃`).
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn draw_segmented_theme(
+unsafe fn draw_segmented_shell(
     rt: &ID2D1HwndRenderTarget,
-    factory: &ID2D1Factory,
-    stroke: &ID2D1StrokeStyle,
-    fmt_seg: &IDWriteTextFormat,
     track: D2D_RECT_F,
-    light_rc: D2D_RECT_F,
-    dark_rc: D2D_RECT_F,
-    active_theme: ThemeMode,
+    left_rc: D2D_RECT_F,
+    right_rc: D2D_RECT_F,
     spring_t: f32,
     p: &SettingsPalette,
     br_track: &ID2D1SolidColorBrush,
     br_track_bd: &ID2D1SolidColorBrush,
-    br_text: &ID2D1SolidColorBrush,
-    br_sub: &ID2D1SolidColorBrush,
     s: f32,
 ) -> Result<(), String> {
     let t = spring_t.clamp(0.0, 1.0);
-    let pill_w = light_rc.right - light_rc.left;
-    let pill_x = light_rc.left + (dark_rc.left - light_rc.left) * t;
+    let pill_w = left_rc.right - left_rc.left;
+    let pill_x = left_rc.left + (right_rc.left - left_rc.left) * t;
     let pill_rc = D2D_RECT_F {
         left: pill_x,
-        top: light_rc.top,
+        top: left_rc.top,
         right: pill_x + pill_w,
-        bottom: light_rc.bottom,
+        bottom: left_rc.bottom,
     };
 
     // SAFETY: Called within active `BeginDraw` / `EndDraw`.
@@ -1161,6 +1220,43 @@ pub unsafe fn draw_segmented_theme(
         };
         rt.FillRoundedRectangle(&pill_rr, &pill_fill);
         rt.DrawRoundedRectangle(&pill_rr, &pill_bd, 1.0, None);
+    }
+    Ok(())
+}
+
+/// Draws an animated Mac segmented theme switcher (`浅色陶瓷`/`深色玻璃` or `Light`/`Dark`).
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_segmented_theme(
+    rt: &ID2D1HwndRenderTarget,
+    factory: &ID2D1Factory,
+    stroke: &ID2D1StrokeStyle,
+    fmt_seg: &IDWriteTextFormat,
+    track: D2D_RECT_F,
+    light_rc: D2D_RECT_F,
+    dark_rc: D2D_RECT_F,
+    active_theme: ThemeMode,
+    language: Language,
+    spring_t: f32,
+    p: &SettingsPalette,
+    br_track: &ID2D1SolidColorBrush,
+    br_track_bd: &ID2D1SolidColorBrush,
+    br_text: &ID2D1SolidColorBrush,
+    br_sub: &ID2D1SolidColorBrush,
+    s: f32,
+) -> Result<(), String> {
+    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    unsafe {
+        draw_segmented_shell(
+            rt,
+            track,
+            light_rc,
+            dark_rc,
+            spring_t,
+            p,
+            br_track,
+            br_track_bd,
+            s,
+        )?;
 
         let light_active = active_theme == ThemeMode::Light;
         let light_br = if light_active { br_text } else { br_sub };
@@ -1179,7 +1275,7 @@ pub unsafe fn draw_segmented_theme(
                 right: light_rc.right - 3.0 * s,
                 bottom: light_rc.bottom,
             },
-            "浅色陶瓷",
+            pick(language, "浅色陶瓷", "Light"),
         );
 
         let moon_cx = dark_rc.left + 14.0 * s;
@@ -1195,8 +1291,49 @@ pub unsafe fn draw_segmented_theme(
                 right: dark_rc.right - 3.0 * s,
                 bottom: dark_rc.bottom,
             },
-            "深色玻璃",
+            pick(language, "深色玻璃", "Dark"),
         );
+    }
+    Ok(())
+}
+
+/// Draws an animated Mac segmented language switcher (`简体中文` / `English`).
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_segmented_language(
+    rt: &ID2D1HwndRenderTarget,
+    fmt_seg: &IDWriteTextFormat,
+    track: D2D_RECT_F,
+    zh_rc: D2D_RECT_F,
+    en_rc: D2D_RECT_F,
+    active_language: Language,
+    spring_t: f32,
+    p: &SettingsPalette,
+    br_track: &ID2D1SolidColorBrush,
+    br_track_bd: &ID2D1SolidColorBrush,
+    br_text: &ID2D1SolidColorBrush,
+    br_sub: &ID2D1SolidColorBrush,
+    s: f32,
+) -> Result<(), String> {
+    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    unsafe {
+        draw_segmented_shell(
+            rt,
+            track,
+            zh_rc,
+            en_rc,
+            spring_t,
+            p,
+            br_track,
+            br_track_bd,
+            s,
+        )?;
+
+        let zh_active = active_language == Language::Zh;
+        let zh_br = if zh_active { br_text } else { br_sub };
+        let en_br = if !zh_active { br_text } else { br_sub };
+
+        draw_text(rt, fmt_seg, zh_br, zh_rc, "简体中文");
+        draw_text(rt, fmt_seg, en_br, en_rc, "English");
     }
     Ok(())
 }

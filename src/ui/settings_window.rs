@@ -60,6 +60,7 @@ use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowPos;
+use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
@@ -94,6 +95,7 @@ use super::mac_controls::draw_hotkey_box;
 use super::mac_controls::draw_mac_switch;
 use super::mac_controls::draw_row_divider;
 use super::mac_controls::draw_row_meta;
+use super::mac_controls::draw_segmented_language;
 use super::mac_controls::draw_segmented_theme;
 use super::mac_controls::draw_skeuo_button;
 use super::mac_controls::draw_text;
@@ -105,8 +107,11 @@ use super::spring::QpcClock;
 use super::spring::SpringValue;
 use crate::config::AppConfig;
 use crate::config::HotkeySpec;
+use crate::config::Language;
 use crate::config::ThemeMode;
 use crate::config::hotkey::is_modifier_vk;
+use crate::i18n::pick;
+use crate::i18n::status_hotkey_recorded;
 use crate::win32::dpi::window_dpi_scale;
 use crate::win32::pick_folder;
 
@@ -117,8 +122,8 @@ pub const WM_SETTINGS_SAVED: u32 = WM_APP + 22;
 pub const WM_SETTINGS_CLOSED: u32 = WM_APP + 23;
 
 const ANIM_TIMER_ID: usize = 1;
-const LOGICAL_W: f32 = 556.0;
-const LOGICAL_H: f32 = 444.0;
+const LOGICAL_W: f32 = 584.0;
+const LOGICAL_H: f32 = 500.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ControlHit {
@@ -132,6 +137,8 @@ enum ControlHit {
     ToggleAutoSave,
     ThemeLight,
     ThemeDark,
+    LangZh,
+    LangEn,
     ToggleAutoStart,
     ResetDefault,
     Cancel,
@@ -145,19 +152,25 @@ fn rect_center(rc: D2D_RECT_F) -> (f32, f32) {
 /// Returns the scaled center coordinate of the Cancel button inside the Settings client area.
 #[must_use]
 pub fn cancel_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
-    rect_center(compute_layout(client_w, client_h, scale).cancel_btn)
+    rect_center(compute_layout(client_w, client_h, scale, Language::Zh).cancel_btn)
 }
 
 /// Returns the scaled center coordinate of the Dark theme segment button inside the Settings client area.
 #[must_use]
 pub fn theme_dark_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
-    rect_center(compute_layout(client_w, client_h, scale).theme_dark)
+    rect_center(compute_layout(client_w, client_h, scale, Language::Zh).theme_dark)
+}
+
+/// Returns the scaled center coordinate of the English language segment button inside Settings.
+#[must_use]
+pub fn language_en_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
+    rect_center(compute_layout(client_w, client_h, scale, Language::Zh).lang_en)
 }
 
 /// Returns the scaled center coordinate of the Reset Default button inside the Settings client area.
 #[must_use]
 pub fn reset_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
-    rect_center(compute_layout(client_w, client_h, scale).reset_btn)
+    rect_center(compute_layout(client_w, client_h, scale, Language::Zh).reset_btn)
 }
 
 struct SettingsState {
@@ -176,6 +189,7 @@ struct SettingsState {
     sw_autosave: SpringValue,
     sw_autostart: SpringValue,
     seg_theme: SpringValue,
+    seg_lang: SpringValue,
     clock: QpcClock,
     timer_running: bool,
     factory: ID2D1Factory,
@@ -207,11 +221,12 @@ pub fn open_settings_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, S
 
     // SAFETY: Creates the frameless Win11 rounded Settings HWND and initializes Direct2D.
     unsafe {
+        let title_w = HSTRING::from(pick(config.language, "Snniip 设置", "Snniip Settings"));
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let hwnd = CreateWindowExW(
             Default::default(),
             w!("SnniipSettingsClass"),
-            w!("Snniip 设置"),
+            PCWSTR(title_w.as_ptr()),
             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
             work.left + 80,
             work.top + 80,
@@ -286,14 +301,19 @@ pub fn open_settings_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, S
             ThemeMode::Light => 0.0,
             ThemeMode::Dark => 1.0,
         };
+        let lang_val = |l: Language| match l {
+            Language::Zh => 0.0,
+            Language::En => 1.0,
+        };
 
         let state = Box::new(SettingsState {
             app_hwnd,
             initial: config.clone(),
-            sw_corners: SpringValue::new(bool_val(config.adapt_window_corners), 420.0, 32.0),
-            sw_autosave: SpringValue::new(bool_val(config.auto_save_on_copy), 420.0, 32.0),
-            sw_autostart: SpringValue::new(bool_val(config.auto_start), 420.0, 32.0),
-            seg_theme: SpringValue::new(theme_val(config.theme), 420.0, 32.0),
+            sw_corners: SpringValue::new(bool_val(config.adapt_window_corners), 20.0, 0.005),
+            sw_autosave: SpringValue::new(bool_val(config.auto_save_on_copy), 20.0, 0.005),
+            sw_autostart: SpringValue::new(bool_val(config.auto_start), 20.0, 0.005),
+            seg_theme: SpringValue::new(theme_val(config.theme), 20.0, 0.005),
+            seg_lang: SpringValue::new(lang_val(config.language), 20.0, 0.005),
             draft: config,
             recording_hotkey: false,
             status_note: None,
@@ -365,18 +385,22 @@ struct LayoutRects {
     row4: D2D_RECT_F,
     row5: D2D_RECT_F,
     row6: D2D_RECT_F,
+    row7: D2D_RECT_F,
     corners_toggle: D2D_RECT_F,
     autosave_toggle: D2D_RECT_F,
     theme_track: D2D_RECT_F,
     theme_light: D2D_RECT_F,
     theme_dark: D2D_RECT_F,
+    lang_track: D2D_RECT_F,
+    lang_zh: D2D_RECT_F,
+    lang_en: D2D_RECT_F,
     autostart_toggle: D2D_RECT_F,
     reset_btn: D2D_RECT_F,
     cancel_btn: D2D_RECT_F,
     save_btn: D2D_RECT_F,
 }
 
-fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
+fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> LayoutRects {
     let pad = 18.0 * s;
     let header_h = 40.0 * s;
     let header = D2D_RECT_F {
@@ -442,11 +466,17 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
         right: card_r,
         bottom: row5.bottom + row_h,
     };
+    let row7 = D2D_RECT_F {
+        left: card_l,
+        top: row6.bottom,
+        right: card_r,
+        bottom: row6.bottom + row_h,
+    };
     let main_card = D2D_RECT_F {
         left: card_l,
         top: card_top,
         right: card_r,
-        bottom: row6.bottom,
+        bottom: row7.bottom,
     };
 
     let hotkey_box = D2D_RECT_F {
@@ -463,7 +493,7 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
         bottom: row2.bottom - 14.0 * s,
     };
     let browse_btn = D2D_RECT_F {
-        left: open_btn.left - 74.0 * s,
+        left: open_btn.left - 80.0 * s,
         top: row2.top + 14.0 * s,
         right: open_btn.left - 8.0 * s,
         bottom: row2.bottom - 14.0 * s,
@@ -479,40 +509,53 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
     };
     let corners_toggle = mk_toggle(row3);
     let autosave_toggle = mk_toggle(row4);
-    let autostart_toggle = mk_toggle(row6);
+    let autostart_toggle = mk_toggle(row7);
 
     let track_w = 186.0 * s;
     let track_h = 30.0 * s;
-    let theme_track = D2D_RECT_F {
-        left: card_r - 14.0 * s - track_w,
-        top: (row5.top + row5.bottom - track_h) * 0.5,
-        right: card_r - 14.0 * s,
-        bottom: (row5.top + row5.bottom + track_h) * 0.5,
+    let mk_seg = |row: D2D_RECT_F| {
+        let track = D2D_RECT_F {
+            left: card_r - 14.0 * s - track_w,
+            top: (row.top + row.bottom - track_h) * 0.5,
+            right: card_r - 14.0 * s,
+            bottom: (row.top + row.bottom + track_h) * 0.5,
+        };
+        let mid_x = (track.left + track.right) * 0.5;
+        let left = D2D_RECT_F {
+            left: track.left + 2.5 * s,
+            top: track.top + 2.5 * s,
+            right: mid_x - 1.0 * s,
+            bottom: track.bottom - 2.5 * s,
+        };
+        let right = D2D_RECT_F {
+            left: mid_x + 1.0 * s,
+            top: track.top + 2.5 * s,
+            right: track.right - 2.5 * s,
+            bottom: track.bottom - 2.5 * s,
+        };
+        (track, left, right)
     };
-    let mid_x = (theme_track.left + theme_track.right) * 0.5;
-    let theme_light = D2D_RECT_F {
-        left: theme_track.left + 2.5 * s,
-        top: theme_track.top + 2.5 * s,
-        right: mid_x - 1.0 * s,
-        bottom: theme_track.bottom - 2.5 * s,
-    };
-    let theme_dark = D2D_RECT_F {
-        left: mid_x + 1.0 * s,
-        top: theme_track.top + 2.5 * s,
-        right: theme_track.right - 2.5 * s,
-        bottom: theme_track.bottom - 2.5 * s,
-    };
+    let (theme_track, theme_light, theme_dark) = mk_seg(row5);
+    let (lang_track, lang_zh, lang_en) = mk_seg(row6);
 
     let btn_bot = client_h - 16.0 * s;
     let btn_top = btn_bot - 30.0 * s;
+    let reset_w = match language {
+        Language::Zh => 84.0 * s,
+        Language::En => 116.0 * s,
+    };
     let reset_btn = D2D_RECT_F {
         left: card_l,
         top: btn_top,
-        right: card_l + 84.0 * s,
+        right: card_l + reset_w,
         bottom: btn_bot,
     };
+    let save_w = match language {
+        Language::Zh => 108.0 * s,
+        Language::En => 114.0 * s,
+    };
     let save_btn = D2D_RECT_F {
-        left: card_r - 108.0 * s,
+        left: card_r - save_w,
         top: btn_top,
         right: card_r,
         bottom: btn_bot,
@@ -538,11 +581,15 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
         row4,
         row5,
         row6,
+        row7,
         corners_toggle,
         autosave_toggle,
         theme_track,
         theme_light,
         theme_dark,
+        lang_track,
+        lang_zh,
+        lang_en,
         autostart_toggle,
         reset_btn,
         cancel_btn,
@@ -552,7 +599,12 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
 
 impl SettingsState {
     fn layout(&self) -> LayoutRects {
-        compute_layout(self.client_w, self.client_h, self.scale)
+        compute_layout(
+            self.client_w,
+            self.client_h,
+            self.scale,
+            self.draft.language,
+        )
     }
 
     fn hit_test(&self, px: f32, py: f32) -> Option<ControlHit> {
@@ -580,6 +632,10 @@ impl SettingsState {
             Some(ControlHit::ThemeLight)
         } else if in_rc(r.theme_dark) {
             Some(ControlHit::ThemeDark)
+        } else if in_rc(r.lang_zh) {
+            Some(ControlHit::LangZh)
+        } else if in_rc(r.lang_en) {
+            Some(ControlHit::LangEn)
         } else if in_rc(r.autostart_toggle) {
             Some(ControlHit::ToggleAutoStart)
         } else if in_rc(r.reset_btn) {
@@ -599,6 +655,7 @@ impl SettingsState {
             || self.draft.adapt_window_corners != self.initial.adapt_window_corners
             || self.draft.auto_save_on_copy != self.initial.auto_save_on_copy
             || self.draft.theme != self.initial.theme
+            || self.draft.language != self.initial.language
             || self.draft.auto_start != self.initial.auto_start
     }
 
@@ -621,6 +678,10 @@ impl SettingsState {
             ThemeMode::Light => 0.0,
             ThemeMode::Dark => 1.0,
         });
+        self.seg_lang.set_target(match self.draft.language {
+            Language::Zh => 0.0,
+            Language::En => 1.0,
+        });
         if !self.timer_running {
             self.clock = QpcClock::new();
             // SAFETY: Starts 60fps animation timer only while springs are moving.
@@ -632,6 +693,7 @@ impl SettingsState {
     }
 
     fn render(&self) -> Result<(), String> {
+        let lang = self.draft.language;
         let p = SettingsPalette::for_mode(self.draft.theme);
         let s = self.scale;
         let rects = self.layout();
@@ -673,10 +735,10 @@ impl SettingsState {
                 D2D_RECT_F {
                     left: logo_rc.right + 8.0 * s,
                     top: 0.0,
-                    right: logo_rc.right + 160.0 * s,
+                    right: logo_rc.right + 180.0 * s,
                     bottom: rects.header.bottom,
                 },
-                "Snniip 设置",
+                pick(lang, "Snniip 设置", "Snniip Settings"),
             );
 
             // Compact top-right Windows Minimize & Close buttons.
@@ -699,7 +761,7 @@ impl SettingsState {
                 s,
             );
 
-            // Unified single settings panel holding all 6 settings seamlessly.
+            // Unified single settings panel holding all 7 settings seamlessly.
             draw_card_surface(
                 &self.rt,
                 rects.main_card,
@@ -714,8 +776,9 @@ impl SettingsState {
             draw_row_divider(&self.rt, rects.row1, div_indent, &br_div, s);
             draw_row_divider(&self.rt, rects.row2, pad + 14.0 * s, &br_group_div, s);
             draw_row_divider(&self.rt, rects.row3, div_indent, &br_div, s);
-            draw_row_divider(&self.rt, rects.row4, div_indent, &br_div, s);
+            draw_row_divider(&self.rt, rects.row4, pad + 14.0 * s, &br_group_div, s);
             draw_row_divider(&self.rt, rects.row5, div_indent, &br_div, s);
+            draw_row_divider(&self.rt, rects.row6, pad + 14.0 * s, &br_group_div, s);
 
             // Row 1: Global hotkey + Mac keycaps.
             draw_row_meta(
@@ -728,11 +791,19 @@ impl SettingsState {
                 &br_sub,
                 rects.row1,
                 BadgeKind::Hotkey,
-                "全局截图快捷键",
+                pick(lang, "全局截图快捷键", "Global Capture Shortcut"),
                 if self.recording_hotkey {
-                    "请按下修饰键 + 主键，按 Esc 取消"
+                    pick(
+                        lang,
+                        "请按下修饰键 + 主键，按 Esc 取消",
+                        "Press modifier + key, Esc to cancel",
+                    )
                 } else {
-                    "在任意界面按下快捷键立即开始截图"
+                    pick(
+                        lang,
+                        "在任意界面按下快捷键立即开始截图",
+                        "Press anywhere to start capturing immediately",
+                    )
                 },
                 rects.hotkey_box.left - 12.0 * s,
                 s,
@@ -745,6 +816,7 @@ impl SettingsState {
                 &hk_label,
                 self.recording_hotkey,
                 self.hovered == Some(ControlHit::HotkeyBox),
+                lang,
                 &p,
                 &br_accent,
                 &br_text,
@@ -764,7 +836,7 @@ impl SettingsState {
                 &br_sub,
                 rects.row2,
                 BadgeKind::Folder,
-                "默认保存目录",
+                pick(lang, "默认保存目录", "Default Save Folder"),
                 &path_sub,
                 rects.browse_btn.left - 12.0 * s,
                 s,
@@ -773,7 +845,7 @@ impl SettingsState {
                 &self.rt,
                 &self.fmt_btn,
                 rects.browse_btn,
-                "更改...",
+                pick(lang, "更改...", "Browse..."),
                 self.btn_state(ControlHit::BrowseDir),
                 false,
                 &p,
@@ -784,7 +856,7 @@ impl SettingsState {
                 &self.rt,
                 &self.fmt_btn,
                 rects.open_btn,
-                "打开",
+                pick(lang, "打开", "Open"),
                 self.btn_state(ControlHit::OpenDir),
                 false,
                 &p,
@@ -803,8 +875,12 @@ impl SettingsState {
                 &br_sub,
                 rects.row3,
                 BadgeKind::RoundedWindow,
-                "窗口圆角自适应",
-                "选中桌面窗口时自动贴合 Win11 圆角并保留透明边缘",
+                pick(lang, "窗口圆角自适应", "Window Corner Adaptation"),
+                pick(
+                    lang,
+                    "选中桌面窗口时自动贴合 Win11 圆角并保留透明边缘",
+                    "Snap to Win11 rounded corners with transparent edges",
+                ),
                 rects.corners_toggle.left - 14.0 * s,
                 s,
             )?;
@@ -831,8 +907,12 @@ impl SettingsState {
                 &br_sub,
                 rects.row4,
                 BadgeKind::AutoArchive,
-                "复制时自动归档保存",
-                "复制截图到剪贴板的同时保存一份 PNG 至默认目录",
+                pick(lang, "复制时自动归档保存", "Auto-Save on Copy"),
+                pick(
+                    lang,
+                    "复制截图到剪贴板的同时保存一份 PNG 至默认目录",
+                    "Also save a PNG copy to folder when copying to clipboard",
+                ),
                 rects.autosave_toggle.left - 14.0 * s,
                 s,
             )?;
@@ -859,8 +939,12 @@ impl SettingsState {
                 &br_sub,
                 rects.row5,
                 BadgeKind::Appearance,
-                "界面风格",
-                "切换选区工具栏与设置的视觉材质",
+                pick(lang, "界面风格", "Appearance"),
+                pick(
+                    lang,
+                    "切换选区工具栏与设置的视觉材质",
+                    "Switch visual surface for toolbar and settings",
+                ),
                 rects.theme_track.left - 14.0 * s,
                 s,
             )?;
@@ -873,6 +957,7 @@ impl SettingsState {
                 rects.theme_light,
                 rects.theme_dark,
                 self.draft.theme,
+                lang,
                 self.seg_theme.value,
                 &p,
                 &br_track,
@@ -882,7 +967,7 @@ impl SettingsState {
                 s,
             )?;
 
-            // Row 6: Auto start.
+            // Row 6: Language segmented control.
             draw_row_meta(
                 &self.rt,
                 &self.factory,
@@ -892,9 +977,49 @@ impl SettingsState {
                 &br_text,
                 &br_sub,
                 rects.row6,
+                BadgeKind::Language,
+                pick(lang, "界面语言", "Language"),
+                pick(
+                    lang,
+                    "切换菜单、提示与设置界面的显示语言",
+                    "Choose display language for menus, tooltips, and UI",
+                ),
+                rects.lang_track.left - 14.0 * s,
+                s,
+            )?;
+            draw_segmented_language(
+                &self.rt,
+                &self.fmt_seg,
+                rects.lang_track,
+                rects.lang_zh,
+                rects.lang_en,
+                lang,
+                self.seg_lang.value,
+                &p,
+                &br_track,
+                &br_track_bd,
+                &br_text,
+                &br_sub,
+                s,
+            )?;
+
+            // Row 7: Auto start.
+            draw_row_meta(
+                &self.rt,
+                &self.factory,
+                &self.stroke_round,
+                &self.fmt_title,
+                &self.fmt_sub,
+                &br_text,
+                &br_sub,
+                rects.row7,
                 BadgeKind::AutoStart,
-                "开机自动启动",
-                "随 Windows 登录静默驻留系统托盘，随时响应快捷键",
+                pick(lang, "开机自动启动", "Launch at Startup"),
+                pick(
+                    lang,
+                    "随 Windows 登录静默驻留系统托盘，随时响应快捷键",
+                    "Stay silently in tray on sign-in, ready for hotkeys",
+                ),
                 rects.autostart_toggle.left - 14.0 * s,
                 s,
             )?;
@@ -915,7 +1040,7 @@ impl SettingsState {
                 &self.rt,
                 &self.fmt_btn,
                 rects.reset_btn,
-                "恢复默认",
+                pick(lang, "恢复默认", "Restore Defaults"),
                 self.btn_state(ControlHit::ResetDefault),
                 false,
                 &p,
@@ -927,7 +1052,7 @@ impl SettingsState {
             let status_text = if let Some(ref note) = self.status_note {
                 Some((note.as_str(), &br_accent))
             } else if self.has_unsaved_changes() {
-                Some(("有未保存更改", &br_amber))
+                Some((pick(lang, "有未保存更改", "Unsaved changes"), &br_amber))
             } else {
                 None
             };
@@ -958,7 +1083,7 @@ impl SettingsState {
                 &self.rt,
                 &self.fmt_btn,
                 rects.cancel_btn,
-                "取消",
+                pick(lang, "取消", "Cancel"),
                 self.btn_state(ControlHit::Cancel),
                 false,
                 &p,
@@ -969,7 +1094,7 @@ impl SettingsState {
                 &self.rt,
                 &self.fmt_btn,
                 rects.save_btn,
-                "保存并应用",
+                pick(lang, "保存并应用", "Save & Apply"),
                 self.btn_state(ControlHit::SaveApply),
                 true,
                 &p,
@@ -1027,8 +1152,9 @@ unsafe extern "system" fn settings_wnd_proc(
                     let m2 = state.sw_autosave.step(dt);
                     let m3 = state.sw_autostart.step(dt);
                     let m4 = state.seg_theme.step(dt);
+                    let m5 = state.seg_lang.step(dt);
                     let _ = state.render();
-                    if !(m1 || m2 || m3 || m4) {
+                    if !(m1 || m2 || m3 || m4 || m5) {
                         let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
                         state.timer_running = false;
                     }
@@ -1114,15 +1240,31 @@ unsafe extern "system" fn settings_wnd_proc(
                         ControlHit::HotkeyBox => {
                             state.recording_hotkey = !state.recording_hotkey;
                             state.status_note = if state.recording_hotkey {
-                                Some("请按下新组合键（Esc 取消）".to_owned())
+                                Some(
+                                    pick(
+                                        state.draft.language,
+                                        "请按下新组合键（Esc 取消）",
+                                        "Press new shortcut (Esc to cancel)",
+                                    )
+                                    .to_owned(),
+                                )
                             } else {
                                 None
                             };
                         }
                         ControlHit::BrowseDir => {
-                            if let Ok(Some(chosen)) = pick_folder(hwnd, &state.draft.save_dir) {
+                            if let Ok(Some(chosen)) =
+                                pick_folder(hwnd, &state.draft.save_dir, state.draft.language)
+                            {
                                 state.draft.save_dir = chosen;
-                                state.status_note = Some("已更新保存路径，点击保存生效".to_owned());
+                                state.status_note = Some(
+                                    pick(
+                                        state.draft.language,
+                                        "已更新保存路径，点击保存生效",
+                                        "Save folder updated; click Save to apply",
+                                    )
+                                    .to_owned(),
+                                );
                             }
                         }
                         ControlHit::OpenDir => {
@@ -1153,18 +1295,46 @@ unsafe extern "system" fn settings_wnd_proc(
                             state.draft.theme = ThemeMode::Dark;
                             state.sync_spring_targets(hwnd);
                         }
+                        ControlHit::LangZh => {
+                            state.draft.language = Language::Zh;
+                            state.status_note = None;
+                            let title_w = HSTRING::from("Snniip 设置");
+                            let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
+                            state.sync_spring_targets(hwnd);
+                        }
+                        ControlHit::LangEn => {
+                            state.draft.language = Language::En;
+                            state.status_note = None;
+                            let title_w = HSTRING::from("Snniip Settings");
+                            let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
+                            state.sync_spring_targets(hwnd);
+                        }
                         ControlHit::ToggleAutoStart => {
                             state.draft.auto_start = !state.draft.auto_start;
                             state.sync_spring_targets(hwnd);
                         }
                         ControlHit::ResetDefault => {
                             let onboarding_completed = state.initial.onboarding_completed;
+                            let language = state.draft.language;
                             state.draft = AppConfig {
                                 onboarding_completed,
                                 ..AppConfig::default()
                             };
                             state.recording_hotkey = false;
-                            state.status_note = Some("已恢复默认配置，点击保存生效".to_owned());
+                            state.status_note = Some(
+                                pick(
+                                    language,
+                                    "已恢复默认配置，点击保存生效",
+                                    "Defaults restored; click Save to apply",
+                                )
+                                .to_owned(),
+                            );
+                            let title_w = HSTRING::from(pick(
+                                state.draft.language,
+                                "Snniip 设置",
+                                "Snniip Settings",
+                            ));
+                            let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
                             state.sync_spring_targets(hwnd);
                         }
                         ControlHit::SaveApply => {
@@ -1200,10 +1370,17 @@ unsafe extern "system" fn settings_wnd_proc(
                     if spec.is_valid() {
                         state.draft.hotkey = spec;
                         state.recording_hotkey = false;
-                        state.status_note = Some(format!("已录制: {spec}"));
-                    } else {
                         state.status_note =
-                            Some("请包含 Ctrl / Alt / Shift / Win 修饰键".to_owned());
+                            Some(status_hotkey_recorded(state.draft.language, spec));
+                    } else {
+                        state.status_note = Some(
+                            pick(
+                                state.draft.language,
+                                "请包含 Ctrl / Alt / Shift / Win 修饰键",
+                                "Include Ctrl, Alt, Shift, or Win modifier",
+                            )
+                            .to_owned(),
+                        );
                     }
                     let _ = state.render();
                     return LRESULT(0);

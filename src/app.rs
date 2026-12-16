@@ -49,7 +49,14 @@ use windows::core::w;
 use crate::capture::capture_virtual_screen;
 use crate::capture::detect_windows;
 use crate::config::AppConfig;
+use crate::config::Language;
 use crate::config::ThemeMode;
+use crate::i18n::pick;
+use crate::i18n::toast_copied_sub;
+use crate::i18n::toast_hotkey_busy;
+use crate::i18n::toast_hotkey_conflict;
+use crate::i18n::toast_ready;
+use crate::i18n::toast_saved_sub;
 use crate::ui::overlay::OverlayOutcome;
 use crate::ui::overlay::WM_OVERLAY_FINISHED;
 use crate::ui::overlay::open_capture_overlay_progressive;
@@ -161,15 +168,11 @@ pub fn run_app() -> Result<(), String> {
         if !(*state_ptr).config.onboarding_completed {
             (*state_ptr).open_welcome(hwnd);
         } else if hk_ok {
-            (*state_ptr).spawn_toast_worker(
-                "Snniip 已就绪",
-                &format!("按 {hk_label} 截图 · 右键托盘设置"),
-            );
+            let (title, sub) = toast_ready((*state_ptr).config.language, &hk_label);
+            (*state_ptr).spawn_toast_worker(title, &sub);
         } else {
-            (*state_ptr).spawn_toast_worker(
-                "Snniip 已启动（快捷键冲突）",
-                &format!("{hk_label} 已被占用 · 请在设置中修改"),
-            );
+            let (title, sub) = toast_hotkey_conflict((*state_ptr).config.language, &hk_label);
+            (*state_ptr).spawn_toast_worker(title, &sub);
         }
 
         let mut msg = MSG::default();
@@ -299,7 +302,8 @@ impl AppState {
                 let fallback = self.hotkey_guard.current().unwrap_or(self.config.hotkey);
                 new_cfg.hotkey = fallback;
                 let _ = new_cfg.save();
-                self.spawn_toast_worker("快捷键已被占用", &format!("已保留原快捷键: {fallback}"));
+                let (title, sub) = toast_hotkey_busy(new_cfg.language, fallback);
+                self.spawn_toast_worker(title, &sub);
             }
             self.tray.update_tooltip(&new_cfg.hotkey.to_string());
         }
@@ -310,15 +314,11 @@ impl AppState {
         if was_onboarding && self.config.onboarding_completed && !hk_conflict {
             let hk_label = self.config.hotkey.to_string();
             if self.hotkey_guard.current().is_some() {
-                self.spawn_toast_worker(
-                    "Snniip 已就绪",
-                    &format!("按 {hk_label} 截图 · 右键托盘设置"),
-                );
+                let (title, sub) = toast_ready(self.config.language, &hk_label);
+                self.spawn_toast_worker(title, &sub);
             } else {
-                self.spawn_toast_worker(
-                    "Snniip 已启动（快捷键冲突）",
-                    &format!("{hk_label} 已被占用 · 请在设置中修改"),
-                );
+                let (title, sub) = toast_hotkey_conflict(self.config.language, &hk_label);
+                self.spawn_toast_worker(title, &sub);
             }
         }
         Self::schedule_idle_trim(hwnd, 800);
@@ -329,7 +329,8 @@ impl AppState {
             if self.hotkey_guard.register(new_cfg.hotkey).is_err() {
                 let fallback = self.hotkey_guard.current().unwrap_or(self.config.hotkey);
                 new_cfg.hotkey = fallback;
-                self.spawn_toast_worker("快捷键已被占用", &format!("已保留原快捷键: {fallback}"));
+                let (title, sub) = toast_hotkey_busy(new_cfg.language, fallback);
+                self.spawn_toast_worker(title, &sub);
             }
             self.tray.update_tooltip(&new_cfg.hotkey.to_string());
         }
@@ -360,6 +361,7 @@ impl AppState {
         let bgra = bytes[16..].to_vec();
         if let Ok(pin_hwnd) = spawn_pin_window(
             hwnd,
+            self.config.language,
             self.config.save_dir.clone(),
             bgra,
             width,
@@ -430,6 +432,7 @@ unsafe extern "system" fn app_wnd_proc(
                     let cmd = crate::ui::tray_menu::show_tray_menu(
                         hwnd,
                         state.config.theme,
+                        state.config.language,
                         &label,
                         state.config.auto_start,
                     );
@@ -549,10 +552,10 @@ pub fn run_capture_worker() -> Result<(), String> {
 
     let worker_hwnd =
         create_worker_message_hwnd(w!("SnniipCaptureWorkerClass"), capture_worker_proc)?;
-    let theme_ptr = Box::into_raw(Box::new(config.theme));
-    // SAFETY: Stores `ThemeMode` pointer in `GWLP_USERDATA` for `capture_worker_proc`.
+    let ctx_ptr = Box::into_raw(Box::new((config.theme, config.language)));
+    // SAFETY: Stores `(ThemeMode, Language)` pointer in `GWLP_USERDATA` for `capture_worker_proc`.
     unsafe {
-        SetWindowLongPtrW(worker_hwnd, GWLP_USERDATA, theme_ptr as isize);
+        SetWindowLongPtrW(worker_hwnd, GWLP_USERDATA, ctx_ptr as isize);
     }
 
     if let Err(err) =
@@ -575,13 +578,13 @@ unsafe extern "system" fn capture_worker_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: `GWLP_USERDATA` holds `Box<ThemeMode>` freed on `WM_NCDESTROY`.
+    // SAFETY: `GWLP_USERDATA` holds `Box<(ThemeMode, Language)>` freed on `WM_NCDESTROY`.
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ThemeMode;
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut (ThemeMode, Language);
         match msg {
             WM_OVERLAY_FINISHED => {
-                let theme = if ptr.is_null() {
-                    ThemeMode::Light
+                let (theme, language) = if ptr.is_null() {
+                    (ThemeMode::Light, Language::Zh)
                 } else {
                     *ptr
                 };
@@ -602,20 +605,19 @@ unsafe extern "system" fn capture_worker_proc(
                         height,
                         auto_saved,
                     } => {
-                        let sub = if let Some(ref p) = auto_saved {
-                            format!(
-                                "已保存: {}",
-                                p.file_name().unwrap_or_default().to_string_lossy()
-                            )
-                        } else {
-                            format!("{width} × {height}  ·  点击或稍后自动收起")
-                        };
+                        let auto_name = auto_saved.as_ref().map(|p| {
+                            p.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        });
+                        let sub = toast_copied_sub(language, width, height, auto_name.as_deref());
                         show_capture_toast_with_notify(
                             theme,
                             &bgra,
                             width,
                             height,
-                            "已复制到剪贴板",
+                            pick(language, "已复制到剪贴板", "Copied to Clipboard"),
                             &sub,
                             auto_saved,
                             Some(hwnd),
@@ -632,13 +634,14 @@ unsafe extern "system" fn capture_worker_proc(
                             .unwrap_or_default()
                             .to_string_lossy()
                             .into_owned();
+                        let sub = toast_saved_sub(language, &fname);
                         show_capture_toast_with_notify(
                             theme,
                             &bgra,
                             width,
                             height,
-                            "已保存截图",
-                            &format!("{fname} · 点击定位文件"),
+                            pick(language, "已保存截图", "Screenshot Saved"),
+                            &sub,
                             Some(path),
                             Some(hwnd),
                         );
@@ -680,7 +683,7 @@ unsafe extern "system" fn capture_worker_proc(
                             &[],
                             0,
                             0,
-                            "已复制颜色值",
+                            pick(language, "已复制颜色值", "Color Copied"),
                             &hex,
                             None,
                             Some(hwnd),

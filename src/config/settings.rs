@@ -20,12 +20,22 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// User interface display language.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    Zh,
+    En,
+}
+
 /// Application configuration persisted on disk.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppConfig {
     pub hotkey: HotkeySpec,
     pub save_dir: PathBuf,
     pub theme: ThemeMode,
+    pub language: Language,
     pub adapt_window_corners: bool,
     pub auto_save_on_copy: bool,
     pub auto_start: bool,
@@ -37,6 +47,8 @@ struct StoredConfig {
     hotkey: String,
     save_dir: String,
     theme: ThemeMode,
+    #[serde(default)]
+    language: Language,
     adapt_window_corners: bool,
     auto_save_on_copy: bool,
     auto_start: bool,
@@ -50,6 +62,7 @@ impl Default for AppConfig {
             hotkey: HotkeySpec::default(),
             save_dir: default_save_dir(),
             theme: ThemeMode::Light,
+            language: Language::Zh,
             adapt_window_corners: true,
             auto_save_on_copy: false,
             auto_start: false,
@@ -94,6 +107,7 @@ impl AppConfig {
             hotkey,
             save_dir,
             theme: parsed.theme,
+            language: parsed.language,
             adapt_window_corners: parsed.adapt_window_corners,
             auto_save_on_copy: parsed.auto_save_on_copy,
             auto_start: parsed.auto_start,
@@ -117,6 +131,7 @@ impl AppConfig {
             hotkey: self.hotkey.to_string(),
             save_dir: self.save_dir.to_string_lossy().into_owned(),
             theme: self.theme,
+            language: self.language,
             adapt_window_corners: self.adapt_window_corners,
             auto_save_on_copy: self.auto_save_on_copy,
             auto_start: self.auto_start,

@@ -3,6 +3,7 @@
 use super::annotation::AnnotationTool;
 use super::annotation::StrokeWeight;
 use super::theme::ANNOTATION_PALETTE;
+use crate::config::Language;
 use crate::win32::ScreenBounds;
 use crate::win32::dpi::MonitorLayout;
 
@@ -288,11 +289,12 @@ impl ToolbarLayout {
     pub fn hovered_tooltip(
         &self,
         interaction: ToolbarInteraction,
+        language: Language,
     ) -> Option<(&'static str, f32, f32, f32, f32)> {
         if let Some(btn_id) = interaction.hovered_btn
             && let Some(btn) = self.buttons.iter().find(|b| b.id == btn_id)
         {
-            return Some((button_tooltip(btn_id), btn.x, btn.y, btn.w, btn.h));
+            return Some((button_tooltip(btn_id, language), btn.x, btn.y, btn.w, btn.h));
         }
         if let Some(prop_hit) = interaction.hovered_prop
             && let Some(prop) = &self.prop_bar
@@ -301,7 +303,7 @@ impl ToolbarLayout {
                 PropertyHit::Weight(target_w) => {
                     for &(w, x, y, bw, bh) in &prop.weights {
                         if w == target_w {
-                            return Some((property_tooltip(prop_hit), x, y, bw, bh));
+                            return Some((property_tooltip(prop_hit, language), x, y, bw, bh));
                         }
                     }
                 }
@@ -309,7 +311,7 @@ impl ToolbarLayout {
                     for &(idx, cx, cy, r) in &prop.swatches {
                         if idx == target_idx {
                             return Some((
-                                property_tooltip(prop_hit),
+                                property_tooltip(prop_hit, language),
                                 cx - r,
                                 cy - r,
                                 r * 2.0,
@@ -324,39 +326,69 @@ impl ToolbarLayout {
     }
 }
 
-/// Returns a concise Chinese tooltip label (with shortcut) for each toolbar button.
+/// Returns a concise localized tooltip label (with shortcut) for each toolbar button.
 #[must_use]
-pub const fn button_tooltip(id: ToolbarButtonId) -> &'static str {
-    match id {
-        ToolbarButtonId::ToolRect => "矩形",
-        ToolbarButtonId::ToolEllipse => "椭圆",
-        ToolbarButtonId::ToolArrow => "箭头",
-        ToolbarButtonId::ToolPen => "画笔",
-        ToolbarButtonId::ToolMosaic => "马赛克",
-        ToolbarButtonId::ToolStep => "序号",
-        ToolbarButtonId::ToolText => "文字",
-        ToolbarButtonId::Undo => "撤销 (Ctrl+Z)",
-        ToolbarButtonId::Redo => "重做 (Ctrl+Y)",
-        ToolbarButtonId::Pin => "贴图置顶 (Ctrl+T)",
-        ToolbarButtonId::Save => "另存为 (Ctrl+S)",
-        ToolbarButtonId::Cancel => "取消 (Esc)",
-        ToolbarButtonId::CopyConfirm => "复制到剪贴板 (Enter)",
+pub const fn button_tooltip(id: ToolbarButtonId, language: Language) -> &'static str {
+    match language {
+        Language::Zh => match id {
+            ToolbarButtonId::ToolRect => "矩形",
+            ToolbarButtonId::ToolEllipse => "椭圆",
+            ToolbarButtonId::ToolArrow => "箭头",
+            ToolbarButtonId::ToolPen => "画笔",
+            ToolbarButtonId::ToolMosaic => "马赛克",
+            ToolbarButtonId::ToolStep => "序号",
+            ToolbarButtonId::ToolText => "文字",
+            ToolbarButtonId::Undo => "撤销 (Ctrl+Z)",
+            ToolbarButtonId::Redo => "重做 (Ctrl+Y)",
+            ToolbarButtonId::Pin => "贴图置顶 (Ctrl+T)",
+            ToolbarButtonId::Save => "另存为 (Ctrl+S)",
+            ToolbarButtonId::Cancel => "取消 (Esc)",
+            ToolbarButtonId::CopyConfirm => "复制到剪贴板 (Enter)",
+        },
+        Language::En => match id {
+            ToolbarButtonId::ToolRect => "Rectangle",
+            ToolbarButtonId::ToolEllipse => "Ellipse",
+            ToolbarButtonId::ToolArrow => "Arrow",
+            ToolbarButtonId::ToolPen => "Pen",
+            ToolbarButtonId::ToolMosaic => "Mosaic",
+            ToolbarButtonId::ToolStep => "Step",
+            ToolbarButtonId::ToolText => "Text",
+            ToolbarButtonId::Undo => "Undo (Ctrl+Z)",
+            ToolbarButtonId::Redo => "Redo (Ctrl+Y)",
+            ToolbarButtonId::Pin => "Pin to Desktop (Ctrl+T)",
+            ToolbarButtonId::Save => "Save As (Ctrl+S)",
+            ToolbarButtonId::Cancel => "Cancel (Esc)",
+            ToolbarButtonId::CopyConfirm => "Copy to Clipboard (Enter)",
+        },
     }
 }
 
-/// Returns a concise Chinese tooltip label for secondary property controls.
+/// Returns a concise localized tooltip label for secondary property controls.
 #[must_use]
-pub const fn property_tooltip(hit: PropertyHit) -> &'static str {
-    match hit {
-        PropertyHit::Weight(StrokeWeight::Thin) => "细线条",
-        PropertyHit::Weight(StrokeWeight::Medium) => "中线条",
-        PropertyHit::Weight(StrokeWeight::Thick) => "粗线条",
-        PropertyHit::Color(0) => "苹果红",
-        PropertyHit::Color(1) => "活力橙",
-        PropertyHit::Color(2) => "明黄色",
-        PropertyHit::Color(3) => "翡翠绿",
-        PropertyHit::Color(4) => "经典蓝",
-        PropertyHit::Color(_) => "陶瓷白",
+pub const fn property_tooltip(hit: PropertyHit, language: Language) -> &'static str {
+    match language {
+        Language::Zh => match hit {
+            PropertyHit::Weight(StrokeWeight::Thin) => "细线条",
+            PropertyHit::Weight(StrokeWeight::Medium) => "中线条",
+            PropertyHit::Weight(StrokeWeight::Thick) => "粗线条",
+            PropertyHit::Color(0) => "苹果红",
+            PropertyHit::Color(1) => "活力橙",
+            PropertyHit::Color(2) => "明黄色",
+            PropertyHit::Color(3) => "翡翠绿",
+            PropertyHit::Color(4) => "经典蓝",
+            PropertyHit::Color(_) => "陶瓷白",
+        },
+        Language::En => match hit {
+            PropertyHit::Weight(StrokeWeight::Thin) => "Thin",
+            PropertyHit::Weight(StrokeWeight::Medium) => "Medium",
+            PropertyHit::Weight(StrokeWeight::Thick) => "Thick",
+            PropertyHit::Color(0) => "Red",
+            PropertyHit::Color(1) => "Orange",
+            PropertyHit::Color(2) => "Yellow",
+            PropertyHit::Color(3) => "Green",
+            PropertyHit::Color(4) => "Blue",
+            PropertyHit::Color(_) => "White",
+        },
     }
 }
 

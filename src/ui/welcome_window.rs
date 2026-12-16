@@ -61,6 +61,7 @@ use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowPos;
+use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
@@ -80,6 +81,8 @@ use windows::Win32::UI::WindowsAndMessaging::WNDCLASSEXW;
 use windows::Win32::UI::WindowsAndMessaging::WS_MINIMIZEBOX;
 use windows::Win32::UI::WindowsAndMessaging::WS_POPUP;
 use windows::Win32::UI::WindowsAndMessaging::WS_SYSMENU;
+use windows::core::HSTRING;
+use windows::core::PCWSTR;
 use windows::core::w;
 use windows_numerics::Vector2;
 
@@ -94,6 +97,7 @@ use super::mac_controls::draw_hotkey_box;
 use super::mac_controls::draw_mac_switch;
 use super::mac_controls::draw_row_divider;
 use super::mac_controls::draw_row_meta;
+use super::mac_controls::draw_segmented_language;
 use super::mac_controls::draw_segmented_theme;
 use super::mac_controls::draw_skeuo_button;
 use super::mac_controls::draw_text;
@@ -105,8 +109,11 @@ use super::spring::QpcClock;
 use super::spring::SpringValue;
 use crate::config::AppConfig;
 use crate::config::HotkeySpec;
+use crate::config::Language;
 use crate::config::ThemeMode;
 use crate::config::hotkey::is_modifier_vk;
+use crate::i18n::pick;
+use crate::i18n::status_hotkey_recorded;
 use crate::win32::dpi::window_dpi_scale;
 use crate::win32::pick_folder;
 
@@ -117,14 +124,16 @@ pub const WM_WELCOME_FINISHED: u32 = WM_APP + 24;
 pub const WM_WELCOME_CLOSED: u32 = WM_APP + 25;
 
 const ANIM_TIMER_ID: usize = 1;
-const LOGICAL_W: f32 = 548.0;
-const LOGICAL_H: f32 = 496.0;
+const LOGICAL_W: f32 = 576.0;
+const LOGICAL_H: f32 = 552.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ControlHit {
     CloseBtn,
     MinimizeBtn,
     HeaderDrag,
+    LangZh,
+    LangEn,
     HotkeyBox,
     BrowseDir,
     ThemeLight,
@@ -141,13 +150,19 @@ fn rect_center(rc: D2D_RECT_F) -> (f32, f32) {
 /// Returns the scaled center coordinate of the Dark theme segment inside the Welcome window.
 #[must_use]
 pub fn theme_dark_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
-    rect_center(compute_layout(client_w, client_h, scale).theme_dark)
+    rect_center(compute_layout(client_w, client_h, scale, Language::Zh).theme_dark)
 }
 
-/// Returns the scaled center coordinate of the "开始使用 Snniip" button inside the Welcome window.
+/// Returns the scaled center coordinate of the English language segment inside Welcome.
+#[must_use]
+pub fn language_en_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
+    rect_center(compute_layout(client_w, client_h, scale, Language::Zh).lang_en)
+}
+
+/// Returns the scaled center coordinate of the primary Start button inside the Welcome window.
 #[must_use]
 pub fn start_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
-    rect_center(compute_layout(client_w, client_h, scale).start_btn)
+    rect_center(compute_layout(client_w, client_h, scale, Language::Zh).start_btn)
 }
 
 struct WelcomeState {
@@ -164,6 +179,7 @@ struct WelcomeState {
     client_h: f32,
     sw_autostart: SpringValue,
     seg_theme: SpringValue,
+    seg_lang: SpringValue,
     clock: QpcClock,
     timer_running: bool,
     factory: ID2D1Factory,
@@ -198,11 +214,16 @@ pub fn open_welcome_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, St
 
     // SAFETY: Creates the Win11 rounded frameless Welcome HWND and initializes Direct2D.
     unsafe {
+        let title_w = HSTRING::from(pick(
+            config.language,
+            "欢迎使用 Snniip",
+            "Welcome to Snniip",
+        ));
         let hinstance = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let hwnd = CreateWindowExW(
             Default::default(),
             w!("SnniipWelcomeClass"),
-            w!("欢迎使用 Snniip"),
+            PCWSTR(title_w.as_ptr()),
             WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
             work.left + 80,
             work.top + 80,
@@ -280,12 +301,17 @@ pub fn open_welcome_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, St
             ThemeMode::Light => 0.0,
             ThemeMode::Dark => 1.0,
         };
+        let lang_val = |l: Language| match l {
+            Language::Zh => 0.0,
+            Language::En => 1.0,
+        };
 
         let state = Box::new(WelcomeState {
             app_hwnd,
             initial: config.clone(),
             sw_autostart: SpringValue::new(bool_val(config.auto_start), 20.0, 0.005),
             seg_theme: SpringValue::new(theme_val(config.theme), 20.0, 0.005),
+            seg_lang: SpringValue::new(lang_val(config.language), 20.0, 0.005),
             draft: config,
             recording_hotkey: false,
             status_note: None,
@@ -359,6 +385,10 @@ struct LayoutRects {
     row2: D2D_RECT_F,
     row3: D2D_RECT_F,
     row4: D2D_RECT_F,
+    row5: D2D_RECT_F,
+    lang_track: D2D_RECT_F,
+    lang_zh: D2D_RECT_F,
+    lang_en: D2D_RECT_F,
     hotkey_box: D2D_RECT_F,
     browse_btn: D2D_RECT_F,
     theme_track: D2D_RECT_F,
@@ -370,7 +400,7 @@ struct LayoutRects {
     start_btn: D2D_RECT_F,
 }
 
-fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
+fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> LayoutRects {
     let pad = 20.0 * s;
     let header_h = 38.0 * s;
     let header = D2D_RECT_F {
@@ -420,7 +450,10 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
     let chip_top = hero_logo.bottom + 14.0 * s;
     let chip_h = 24.0 * s;
     let chip_gap = 8.0 * s;
-    let chip_widths = [116.0 * s, 114.0 * s, 114.0 * s];
+    let chip_widths = match language {
+        Language::Zh => [118.0 * s, 114.0 * s, 114.0 * s],
+        Language::En => [150.0 * s, 122.0 * s, 98.0 * s],
+    };
     let mut cx = pad;
     let mut chips = [D2D_RECT_F::default(); 3];
     for (idx, w) in chip_widths.iter().enumerate() {
@@ -462,55 +495,66 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
         right: card_r,
         bottom: row3.bottom + row_h,
     };
+    let row5 = D2D_RECT_F {
+        left: card_l,
+        top: row4.bottom,
+        right: card_r,
+        bottom: row4.bottom + row_h,
+    };
     let setup_card = D2D_RECT_F {
         left: card_l,
         top: card_top,
         right: card_r,
-        bottom: row4.bottom,
-    };
-
-    let hotkey_box = D2D_RECT_F {
-        left: card_r - 196.0 * s,
-        top: row1.top + 13.0 * s,
-        right: card_r - 14.0 * s,
-        bottom: row1.bottom - 13.0 * s,
-    };
-    let browse_btn = D2D_RECT_F {
-        left: card_r - 82.0 * s,
-        top: row2.top + 14.0 * s,
-        right: card_r - 14.0 * s,
-        bottom: row2.bottom - 14.0 * s,
+        bottom: row5.bottom,
     };
 
     let track_w = 186.0 * s;
     let track_h = 30.0 * s;
-    let theme_track = D2D_RECT_F {
-        left: card_r - 14.0 * s - track_w,
-        top: (row3.top + row3.bottom - track_h) * 0.5,
+    let mk_seg = |row: D2D_RECT_F| {
+        let track = D2D_RECT_F {
+            left: card_r - 14.0 * s - track_w,
+            top: (row.top + row.bottom - track_h) * 0.5,
+            right: card_r - 14.0 * s,
+            bottom: (row.top + row.bottom + track_h) * 0.5,
+        };
+        let mid_x = (track.left + track.right) * 0.5;
+        let left = D2D_RECT_F {
+            left: track.left + 2.5 * s,
+            top: track.top + 2.5 * s,
+            right: mid_x - 1.0 * s,
+            bottom: track.bottom - 2.5 * s,
+        };
+        let right = D2D_RECT_F {
+            left: mid_x + 1.0 * s,
+            top: track.top + 2.5 * s,
+            right: track.right - 2.5 * s,
+            bottom: track.bottom - 2.5 * s,
+        };
+        (track, left, right)
+    };
+    let (lang_track, lang_zh, lang_en) = mk_seg(row1);
+
+    let hotkey_box = D2D_RECT_F {
+        left: card_r - 196.0 * s,
+        top: row2.top + 13.0 * s,
         right: card_r - 14.0 * s,
-        bottom: (row3.top + row3.bottom + track_h) * 0.5,
+        bottom: row2.bottom - 13.0 * s,
     };
-    let mid_x = (theme_track.left + theme_track.right) * 0.5;
-    let theme_light = D2D_RECT_F {
-        left: theme_track.left + 2.5 * s,
-        top: theme_track.top + 2.5 * s,
-        right: mid_x - 1.0 * s,
-        bottom: theme_track.bottom - 2.5 * s,
+    let browse_btn = D2D_RECT_F {
+        left: card_r - 86.0 * s,
+        top: row3.top + 14.0 * s,
+        right: card_r - 14.0 * s,
+        bottom: row3.bottom - 14.0 * s,
     };
-    let theme_dark = D2D_RECT_F {
-        left: mid_x + 1.0 * s,
-        top: theme_track.top + 2.5 * s,
-        right: theme_track.right - 2.5 * s,
-        bottom: theme_track.bottom - 2.5 * s,
-    };
+    let (theme_track, theme_light, theme_dark) = mk_seg(row4);
 
     let toggle_w = 40.0 * s;
     let toggle_h = 22.0 * s;
     let autostart_toggle = D2D_RECT_F {
         left: card_r - 14.0 * s - toggle_w,
-        top: (row4.top + row4.bottom - toggle_h) * 0.5,
+        top: (row5.top + row5.bottom - toggle_h) * 0.5,
         right: card_r - 14.0 * s,
-        bottom: (row4.top + row4.bottom + toggle_h) * 0.5,
+        bottom: (row5.top + row5.bottom + toggle_h) * 0.5,
     };
 
     let tip_row = D2D_RECT_F {
@@ -522,14 +566,22 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
 
     let btn_bot = client_h - 18.0 * s;
     let btn_top = btn_bot - 32.0 * s;
+    let start_w = match language {
+        Language::Zh => 134.0 * s,
+        Language::En => 122.0 * s,
+    };
+    let skip_w = match language {
+        Language::Zh => 112.0 * s,
+        Language::En => 136.0 * s,
+    };
     let start_btn = D2D_RECT_F {
-        left: card_r - 134.0 * s,
+        left: card_r - start_w,
         top: btn_top,
         right: card_r,
         bottom: btn_bot,
     };
     let skip_btn = D2D_RECT_F {
-        left: start_btn.left - 114.0 * s,
+        left: start_btn.left - skip_w - 10.0 * s,
         top: btn_top,
         right: start_btn.left - 10.0 * s,
         bottom: btn_bot,
@@ -548,6 +600,10 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
         row2,
         row3,
         row4,
+        row5,
+        lang_track,
+        lang_zh,
+        lang_en,
         hotkey_box,
         browse_btn,
         theme_track,
@@ -562,7 +618,12 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
 
 impl WelcomeState {
     fn layout(&self) -> LayoutRects {
-        compute_layout(self.client_w, self.client_h, self.scale)
+        compute_layout(
+            self.client_w,
+            self.client_h,
+            self.scale,
+            self.draft.language,
+        )
     }
 
     fn hit_test(&self, px: f32, py: f32) -> Option<ControlHit> {
@@ -576,6 +637,10 @@ impl WelcomeState {
             Some(ControlHit::MinimizeBtn)
         } else if in_rc(r.header) {
             Some(ControlHit::HeaderDrag)
+        } else if in_rc(r.lang_zh) {
+            Some(ControlHit::LangZh)
+        } else if in_rc(r.lang_en) {
+            Some(ControlHit::LangEn)
         } else if in_rc(r.hotkey_box) {
             Some(ControlHit::HotkeyBox)
         } else if in_rc(r.browse_btn) {
@@ -584,7 +649,7 @@ impl WelcomeState {
             Some(ControlHit::ThemeLight)
         } else if in_rc(r.theme_dark) {
             Some(ControlHit::ThemeDark)
-        } else if in_rc(r.autostart_toggle) || in_rc(r.row4) {
+        } else if in_rc(r.autostart_toggle) || in_rc(r.row5) {
             Some(ControlHit::ToggleAutoStart)
         } else if in_rc(r.skip_btn) {
             Some(ControlHit::SkipDefault)
@@ -612,6 +677,10 @@ impl WelcomeState {
             ThemeMode::Light => 0.0,
             ThemeMode::Dark => 1.0,
         });
+        self.seg_lang.set_target(match self.draft.language {
+            Language::Zh => 0.0,
+            Language::En => 1.0,
+        });
         self.clock = QpcClock::new();
         if !self.timer_running {
             self.timer_running = true;
@@ -638,6 +707,7 @@ impl WelcomeState {
     }
 
     fn render(&self) -> Result<(), String> {
+        let lang = self.draft.language;
         let s = self.scale;
         let p = SettingsPalette::for_mode(self.draft.theme);
         let rects = self.layout();
@@ -673,7 +743,7 @@ impl WelcomeState {
                     right: pad + 180.0 * s,
                     bottom: rects.header.bottom,
                 },
-                "首次使用向导",
+                pick(lang, "首次使用向导", "First-Run Setup"),
             );
             draw_win_caption_btn(
                 &self.rt,
@@ -707,18 +777,25 @@ impl WelcomeState {
                 &self.fmt_hero_title,
                 &br_text,
                 rects.hero_title,
-                "欢迎使用 Snniip",
+                pick(lang, "欢迎使用 Snniip", "Welcome to Snniip"),
             );
             draw_text(
                 &self.rt,
                 &self.fmt_hero_sub,
                 &br_sub,
                 rects.hero_sub,
-                "极速响应 · Win11 原生硬加速 · 后台空闲仅约 0.1 MB 驻留",
+                pick(
+                    lang,
+                    "极速响应 · Win11 原生硬加速 · 后台空闲仅约 0.1 MB 驻留",
+                    "Instant capture · Hardware accelerated · ~0.1 MB idle footprint",
+                ),
             );
 
             // Compact feature highlight chips.
-            let chip_labels = ["Win11 圆角自适应", "轻量标注重绘", "即时桌面贴图"];
+            let chip_labels = match lang {
+                Language::Zh => ["Win11 圆角自适应", "轻量标注重绘", "即时桌面贴图"],
+                Language::En => ["Win11 Rounded Corners", "Fast Annotations", "Desktop Pin"],
+            };
             for (chip_rc, label) in rects.chips.iter().zip(chip_labels.iter()) {
                 draw_feature_chip(
                     &self.rt,
@@ -732,7 +809,7 @@ impl WelcomeState {
                 );
             }
 
-            // Unified 4-row quick setup card.
+            // Unified 5-row quick setup card.
             draw_card_surface(
                 &self.rt,
                 rects.setup_card,
@@ -747,8 +824,9 @@ impl WelcomeState {
             draw_row_divider(&self.rt, rects.row1, div_indent, &br_div, s);
             draw_row_divider(&self.rt, rects.row2, div_indent, &br_div, s);
             draw_row_divider(&self.rt, rects.row3, div_indent, &br_div, s);
+            draw_row_divider(&self.rt, rects.row4, div_indent, &br_div, s);
 
-            // Row 1: Hotkey.
+            // Row 1: Interface Language (first row so any user can switch immediately).
             draw_row_meta(
                 &self.rt,
                 &self.factory,
@@ -758,12 +836,56 @@ impl WelcomeState {
                 &br_text,
                 &br_sub,
                 rects.row1,
+                BadgeKind::Language,
+                pick(lang, "界面语言", "Language"),
+                pick(
+                    lang,
+                    "切换界面语言 · Switch UI language",
+                    "Choose display language for menus, tooltips, and UI",
+                ),
+                rects.lang_track.left - 14.0 * s,
+                s,
+            )?;
+            draw_segmented_language(
+                &self.rt,
+                &self.fmt_seg,
+                rects.lang_track,
+                rects.lang_zh,
+                rects.lang_en,
+                lang,
+                self.seg_lang.value,
+                &p,
+                &br_track,
+                &br_track_bd,
+                &br_text,
+                &br_sub,
+                s,
+            )?;
+
+            // Row 2: Hotkey.
+            draw_row_meta(
+                &self.rt,
+                &self.factory,
+                &self.stroke_round,
+                &self.fmt_title,
+                &self.fmt_sub,
+                &br_text,
+                &br_sub,
+                rects.row2,
                 BadgeKind::Hotkey,
-                "全局截图快捷键",
+                pick(lang, "全局截图快捷键", "Global Capture Shortcut"),
                 if self.recording_hotkey {
-                    "请按下修饰键 + 主键，按 Esc 取消"
+                    pick(
+                        lang,
+                        "请按下修饰键 + 主键，按 Esc 取消",
+                        "Press modifier + key, Esc to cancel",
+                    )
                 } else {
-                    "点击右侧键帽可改为顺手的组合键"
+                    pick(
+                        lang,
+                        "点击右侧键帽可改为顺手的组合键",
+                        "Click the keycaps to assign a custom shortcut",
+                    )
                 },
                 rects.hotkey_box.left - 12.0 * s,
                 s,
@@ -776,6 +898,7 @@ impl WelcomeState {
                 &hk_label,
                 self.recording_hotkey,
                 self.hovered == Some(ControlHit::HotkeyBox),
+                lang,
                 &p,
                 &br_accent,
                 &br_text,
@@ -783,7 +906,7 @@ impl WelcomeState {
                 s,
             )?;
 
-            // Row 2: Default save directory.
+            // Row 3: Default save directory.
             let path_sub = shorten_path_middle(&self.draft.save_dir.to_string_lossy(), 42);
             draw_row_meta(
                 &self.rt,
@@ -793,9 +916,9 @@ impl WelcomeState {
                 &self.fmt_sub,
                 &br_text,
                 &br_sub,
-                rects.row2,
+                rects.row3,
                 BadgeKind::Folder,
-                "默认保存目录",
+                pick(lang, "默认保存目录", "Default Save Folder"),
                 &path_sub,
                 rects.browse_btn.left - 12.0 * s,
                 s,
@@ -804,7 +927,7 @@ impl WelcomeState {
                 &self.rt,
                 &self.fmt_btn,
                 rects.browse_btn,
-                "更改...",
+                pick(lang, "更改...", "Browse..."),
                 self.btn_state(ControlHit::BrowseDir),
                 false,
                 &p,
@@ -812,7 +935,7 @@ impl WelcomeState {
                 s,
             )?;
 
-            // Row 3: Theme appearance.
+            // Row 4: Theme appearance.
             draw_row_meta(
                 &self.rt,
                 &self.factory,
@@ -821,10 +944,14 @@ impl WelcomeState {
                 &self.fmt_sub,
                 &br_text,
                 &br_sub,
-                rects.row3,
+                rects.row4,
                 BadgeKind::Appearance,
-                "界面风格",
-                "可随时在托盘菜单打开设置进行切换",
+                pick(lang, "界面风格", "Appearance"),
+                pick(
+                    lang,
+                    "可随时在托盘菜单打开设置进行切换",
+                    "Can also be changed anytime in Settings",
+                ),
                 rects.theme_track.left - 14.0 * s,
                 s,
             )?;
@@ -837,6 +964,7 @@ impl WelcomeState {
                 rects.theme_light,
                 rects.theme_dark,
                 self.draft.theme,
+                lang,
                 self.seg_theme.value,
                 &p,
                 &br_track,
@@ -846,7 +974,7 @@ impl WelcomeState {
                 s,
             )?;
 
-            // Row 4: Auto start.
+            // Row 5: Auto start.
             draw_row_meta(
                 &self.rt,
                 &self.factory,
@@ -855,10 +983,14 @@ impl WelcomeState {
                 &self.fmt_sub,
                 &br_text,
                 &br_sub,
-                rects.row4,
+                rects.row5,
                 BadgeKind::AutoStart,
-                "开机自动启动",
-                "随系统静默驻留托盘，不打扰日常使用",
+                pick(lang, "开机自动启动", "Launch at Startup"),
+                pick(
+                    lang,
+                    "随系统静默驻留托盘，不打扰日常使用",
+                    "Stay silently in tray on sign-in with zero clutter",
+                ),
                 rects.autostart_toggle.left - 14.0 * s,
                 s,
             )?;
@@ -884,10 +1016,12 @@ impl WelcomeState {
                 radiusY: 3.0 * s,
             };
             self.rt.FillEllipse(&tip_dot, &br_accent);
-            let tip_msg = self
-                .status_note
-                .as_deref()
-                .unwrap_or("提示：右键系统托盘图标随时打开「设置」，截图中按 Esc 可快速退出。");
+            let default_tip = pick(
+                lang,
+                "提示：右键系统托盘图标随时打开「设置」，截图中按 Esc 可快速退出。",
+                "Tip: Right-click the tray icon anytime to open Settings; press Esc to cancel capture.",
+            );
+            let tip_msg = self.status_note.as_deref().unwrap_or(default_tip);
             draw_text(
                 &self.rt,
                 &self.fmt_tip,
@@ -906,7 +1040,7 @@ impl WelcomeState {
                 &self.rt,
                 &self.fmt_btn,
                 rects.skip_btn,
-                "跳过使用默认",
+                pick(lang, "跳过使用默认", "Skip with Defaults"),
                 self.btn_state(ControlHit::SkipDefault),
                 false,
                 &p,
@@ -917,7 +1051,7 @@ impl WelcomeState {
                 &self.rt,
                 &self.fmt_btn,
                 rects.start_btn,
-                "开始使用 Snniip",
+                pick(lang, "开始使用 Snniip", "Get Started"),
                 self.btn_state(ControlHit::StartUsing),
                 true,
                 &p,
@@ -990,8 +1124,9 @@ unsafe extern "system" fn welcome_wnd_proc(
                 let dt = state.clock.tick_dt();
                 let a1 = state.sw_autostart.step(dt);
                 let a2 = state.seg_theme.step(dt);
+                let a3 = state.seg_lang.step(dt);
                 let _ = state.render();
-                if !a1 && !a2 {
+                if !a1 && !a2 && !a3 {
                     state.timer_running = false;
                     let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
                 }
@@ -1071,18 +1206,48 @@ unsafe extern "system" fn welcome_wnd_proc(
                             return LRESULT(0);
                         }
                         ControlHit::HeaderDrag => {}
+                        ControlHit::LangZh => {
+                            state.draft.language = Language::Zh;
+                            state.status_note = None;
+                            let title_w = HSTRING::from("欢迎使用 Snniip");
+                            let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
+                            state.sync_spring_targets(hwnd);
+                        }
+                        ControlHit::LangEn => {
+                            state.draft.language = Language::En;
+                            state.status_note = None;
+                            let title_w = HSTRING::from("Welcome to Snniip");
+                            let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
+                            state.sync_spring_targets(hwnd);
+                        }
                         ControlHit::HotkeyBox => {
                             state.recording_hotkey = !state.recording_hotkey;
                             state.status_note = if state.recording_hotkey {
-                                Some("请按下新截图快捷键（例如 Alt+A）".to_owned())
+                                Some(
+                                    pick(
+                                        state.draft.language,
+                                        "请按下新截图快捷键（例如 Alt+A）",
+                                        "Press a new shortcut (e.g. Alt+A)",
+                                    )
+                                    .to_owned(),
+                                )
                             } else {
                                 None
                             };
                         }
                         ControlHit::BrowseDir => {
-                            if let Ok(Some(chosen)) = pick_folder(hwnd, &state.draft.save_dir) {
+                            if let Ok(Some(chosen)) =
+                                pick_folder(hwnd, &state.draft.save_dir, state.draft.language)
+                            {
                                 state.draft.save_dir = chosen;
-                                state.status_note = Some("已选择新的默认保存目录".to_owned());
+                                state.status_note = Some(
+                                    pick(
+                                        state.draft.language,
+                                        "已选择新的默认保存目录",
+                                        "Default save folder updated",
+                                    )
+                                    .to_owned(),
+                                );
                             }
                         }
                         ControlHit::ThemeLight => {
@@ -1127,10 +1292,17 @@ unsafe extern "system" fn welcome_wnd_proc(
                     if spec.is_valid() {
                         state.draft.hotkey = spec;
                         state.recording_hotkey = false;
-                        state.status_note = Some(format!("已设置快捷键: {spec}"));
-                    } else {
                         state.status_note =
-                            Some("请包含 Ctrl / Alt / Shift / Win 修饰键".to_owned());
+                            Some(status_hotkey_recorded(state.draft.language, spec));
+                    } else {
+                        state.status_note = Some(
+                            pick(
+                                state.draft.language,
+                                "请包含 Ctrl / Alt / Shift / Win 修饰键",
+                                "Include Ctrl, Alt, Shift, or Win modifier",
+                            )
+                            .to_owned(),
+                        );
                     }
                     let _ = state.render();
                     return LRESULT(0);

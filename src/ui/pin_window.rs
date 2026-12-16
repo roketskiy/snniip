@@ -74,6 +74,8 @@ use windows::core::PCWSTR;
 use windows::core::w;
 
 use crate::capture::save_bgra_png;
+use crate::config::Language;
+use crate::i18n::pick;
 use crate::win32::copy_bgra_image;
 use crate::win32::save_png_dialog;
 
@@ -84,6 +86,7 @@ const SHADOW_PAD: i32 = 12;
 
 struct PinState {
     app_hwnd: HWND,
+    language: Language,
     save_dir: PathBuf,
     bgra: Vec<u8>,
     width: u32,
@@ -96,8 +99,10 @@ struct PinState {
 }
 
 /// Spawns a layered always-on-top Pin window at `(screen_x, screen_y)`.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_pin_window(
     app_hwnd: HWND,
+    language: Language,
     save_dir: PathBuf,
     bgra: Vec<u8>,
     width: u32,
@@ -109,6 +114,7 @@ pub fn spawn_pin_window(
 
     let state = Box::new(PinState {
         app_hwnd,
+        language,
         save_dir,
         bgra,
         width,
@@ -434,12 +440,31 @@ unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
         let Ok(hmenu) = CreatePopupMenu() else {
             return;
         };
-        let l_copy: Vec<u16> = "复制到剪贴板\0".encode_utf16().collect();
-        let l_save: Vec<u16> = "另存为 PNG...\0".encode_utf16().collect();
-        let l_op100: Vec<u16> = "透明度 100%\0".encode_utf16().collect();
-        let l_op85: Vec<u16> = "透明度 85%\0".encode_utf16().collect();
-        let l_op65: Vec<u16> = "透明度 65%\0".encode_utf16().collect();
-        let l_close: Vec<u16> = "关闭贴图\0".encode_utf16().collect();
+        let l_copy: Vec<u16> = format!(
+            "{}\0",
+            pick(state.language, "复制到剪贴板", "Copy to Clipboard")
+        )
+        .encode_utf16()
+        .collect();
+        let l_save: Vec<u16> = format!(
+            "{}\0",
+            pick(state.language, "另存为 PNG...", "Save as PNG...")
+        )
+        .encode_utf16()
+        .collect();
+        let l_op100: Vec<u16> =
+            format!("{}\0", pick(state.language, "透明度 100%", "Opacity 100%"))
+                .encode_utf16()
+                .collect();
+        let l_op85: Vec<u16> = format!("{}\0", pick(state.language, "透明度 85%", "Opacity 85%"))
+            .encode_utf16()
+            .collect();
+        let l_op65: Vec<u16> = format!("{}\0", pick(state.language, "透明度 65%", "Opacity 65%"))
+            .encode_utf16()
+            .collect();
+        let l_close: Vec<u16> = format!("{}\0", pick(state.language, "关闭贴图", "Close Pin"))
+            .encode_utf16()
+            .collect();
 
         let _ = AppendMenuW(hmenu, MF_STRING, 1, PCWSTR(l_copy.as_ptr()));
         let _ = AppendMenuW(hmenu, MF_STRING, 2, PCWSTR(l_save.as_ptr()));
@@ -468,7 +493,9 @@ unsafe fn show_pin_context_menu(hwnd: HWND, state: &mut PinState) {
                 let _ = copy_bgra_image(hwnd, &state.bgra, state.width, state.height);
             }
             2 => {
-                if let Ok(Some(path)) = save_png_dialog(hwnd, &state.save_dir, "Snniip_Pin.png") {
+                if let Ok(Some(path)) =
+                    save_png_dialog(hwnd, &state.save_dir, "Snniip_Pin.png", state.language)
+                {
                     let _ = save_bgra_png(&path, &state.bgra, state.width, state.height);
                 }
             }
