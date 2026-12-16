@@ -1,8 +1,8 @@
 # Snniip
 
-**Snniip** 是一款面向 Windows 的原生超轻量截图工具——单文件仅 **~0.9 MB**，后台驻留内存低至 **~0.13 MB**，融合 **Mac 微拟物质感、轻弹簧动效** 与 **Windows 11 原生圆角自适应**。
+**Snniip** 是一款面向 Windows 的原生超轻量截图工具——单文件仅 **~0.9 MB**，后台驻留内存低至 **0.07–0.13 MB**，融合 **Mac 微拟物质感、轻弹簧动效** 与 **Windows 11 原生圆角自适应**。
 
-**Snniip** is an ultra-lightweight, native Windows screenshot utility (**~0.9 MB** single binary, **~0.13 MB** idle background memory) crafted with a **Mac micro-skeuomorphic UI**, crisp spring animations, and **Windows 11 rounded-corner adaptation**.
+**Snniip** is an ultra-lightweight, native Windows screenshot utility (**~0.9 MB** single binary, **0.07–0.13 MB** idle background memory) crafted with a **Mac micro-skeuomorphic UI**, crisp spring animations, and **Windows 11 rounded-corner adaptation**.
 
 [简体中文](#简体中文) · [English](#english)
 
@@ -39,10 +39,27 @@
 | 指标 | 实测结果 |
 | --- | --- |
 | Release 可执行文件体积 | `924.5 KB`（`0.90 MB`，单文件免安装） |
-| 后台托盘空闲内存（Private Working Set） | `0.13 MB`（仅加载 `33` 个基础系统模块） |
+| 后台托盘空闲内存（Private Working Set） | `0.07 MB`（工作进程退出后稳定在 `0.13 MB`，仅 `33` 个系统模块） |
+| 短生命周期 Worker（按需启动，关闭即释放） | Toast `5.74 MB` · 向导 `17.96 MB` · 设置 `18.00 MB` |
 | 屏幕抓取耗时 | `18.72 ms` |
 | Direct2D 覆盖层单帧渲染 | 平均 `0.462 ms`（最高 `0.949 ms`） |
 | 自绘托盘菜单渲染 | 平均 `2.519 ms` |
+
+### 内存占用可视化
+
+![Snniip 内存占用可视化](docs/screenshots/memory-visualization.png)
+
+```mermaid
+flowchart LR
+    Host["Tray Host 后台宿主\n0.07 - 0.13 MB · 33 个系统模块\n零 GPU 驱动常驻"] -->|快捷键 / 点击| Capture["--worker-capture\nD3D11 + Direct2D 截图遮罩"]
+    Host -->|右键菜单| Settings["--worker-settings\n18.00 MB · 74 模块"]
+    Host -->|首次启动| Welcome["--worker-welcome\n17.96 MB · 74 模块"]
+    Host -->|状态通知| Toast["--worker-toast\n5.74 MB · 自动收起"]
+    Capture -.->|"完成后退出 · 驱动内存 100% 回收"| Host
+    Settings -.->|"关闭后退出 · 宿主回归 0.13 MB"| Host
+    Welcome -.->|"完成后退出 · 宿主回归 0.13 MB"| Host
+    Toast -.->|"消失后退出"| Host
+```
 
 ### 快捷操作指南
 
@@ -118,10 +135,27 @@
 | Metric | Measured Result |
 | --- | --- |
 | Release Binary Size | `924.5 KB` (`0.90 MB`, single portable executable) |
-| Idle Tray Host Memory (Private Working Set) | `0.13 MB` (`33` loaded system modules) |
+| Idle Tray Host Memory (Private Working Set) | `0.07 MB` (`0.13 MB` after worker exit, `33` system modules) |
+| Transient Workers (Spawned on Demand, Freed on Close) | Toast `5.74 MB` · Welcome `17.96 MB` · Settings `18.00 MB` |
 | Full-Screen Capture Latency | `18.72 ms` |
 | Direct2D Overlay Frame Render | `0.462 ms` avg (`0.949 ms` max) |
 | Custom Tray Menu Render | `2.519 ms` avg |
+
+### Memory Footprint Visualization
+
+![Snniip Memory Visualization](docs/screenshots/memory-visualization.png)
+
+```mermaid
+flowchart LR
+    Host["Persistent Tray Host\n0.07 - 0.13 MB · 33 System DLLs\nZero GPU Driver Resident"] -->|Hotkey / Click| Capture["--worker-capture\nD3D11 + Direct2D Overlay"]
+    Host -->|Tray Menu| Settings["--worker-settings\n18.00 MB · 74 Modules"]
+    Host -->|First Launch| Welcome["--worker-welcome\n17.96 MB · 74 Modules"]
+    Host -->|Notifications| Toast["--worker-toast\n5.74 MB · Auto-dismiss"]
+    Capture -.->|"Exits on finish · 100% GPU memory reclaimed"| Host
+    Settings -.->|"Exits on close · Host returns to 0.13 MB"| Host
+    Welcome -.->|"Exits on finish · Host returns to 0.13 MB"| Host
+    Toast -.->|"Exits on dismiss"| Host
+```
 
 ### Controls & Shortcuts
 
