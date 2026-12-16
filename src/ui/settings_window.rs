@@ -134,8 +134,8 @@ pub const WM_SETTINGS_SAVED: u32 = WM_APP + 22;
 pub const WM_SETTINGS_CLOSED: u32 = WM_APP + 23;
 
 const ANIM_TIMER_ID: usize = 1;
-const LOGICAL_W: f32 = 580.0;
-const LOGICAL_H: f32 = 564.0;
+const LOGICAL_W: f32 = 556.0;
+const LOGICAL_H: f32 = 444.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ControlHit {
@@ -167,16 +167,14 @@ enum BadgeKind {
 
 struct SettingsPalette {
     win_bg: D2D1_COLOR_F,
-    header_bg: D2D1_COLOR_F,
-    footer_bg: D2D1_COLOR_F,
     card_bg: D2D1_COLOR_F,
     card_shadow: D2D1_COLOR_F,
     card_border: D2D1_COLOR_F,
     card_highlight: D2D1_COLOR_F,
     divider: D2D1_COLOR_F,
+    group_divider: D2D1_COLOR_F,
     text_primary: D2D1_COLOR_F,
     text_secondary: D2D1_COLOR_F,
-    text_section: D2D1_COLOR_F,
     btn_top: D2D1_COLOR_F,
     btn_bot: D2D1_COLOR_F,
     btn_hover_top: D2D1_COLOR_F,
@@ -205,17 +203,15 @@ impl SettingsPalette {
     const fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Light => Self {
-                win_bg: rgba(242, 243, 247, 1.0),
-                header_bg: rgba(247, 248, 251, 1.0),
-                footer_bg: rgba(238, 240, 245, 1.0),
-                card_bg: rgba(253, 253, 255, 1.0),
-                card_shadow: rgba(15, 23, 42, 0.055),
+                win_bg: rgba(244, 246, 250, 1.0),
+                card_bg: rgba(253, 254, 255, 1.0),
+                card_shadow: rgba(15, 23, 42, 0.05),
                 card_border: rgba(20, 24, 38, 0.085),
                 card_highlight: rgba(255, 255, 255, 0.96),
-                divider: rgba(20, 24, 38, 0.065),
+                divider: rgba(20, 24, 38, 0.06),
+                group_divider: rgba(20, 24, 38, 0.095),
                 text_primary: rgba(24, 26, 32, 0.95),
                 text_secondary: rgba(102, 108, 122, 0.92),
-                text_section: rgba(96, 104, 118, 0.92),
                 btn_top: rgba(255, 255, 255, 1.0),
                 btn_bot: rgba(240, 242, 247, 1.0),
                 btn_hover_top: rgba(255, 255, 255, 1.0),
@@ -240,17 +236,15 @@ impl SettingsPalette {
                 white: rgba(255, 255, 255, 1.0),
             },
             ThemeMode::Dark => Self {
-                win_bg: rgba(28, 30, 36, 1.0),
-                header_bg: rgba(33, 35, 42, 1.0),
-                footer_bg: rgba(24, 26, 32, 1.0),
-                card_bg: rgba(40, 42, 50, 1.0),
-                card_shadow: rgba(0, 0, 0, 0.28),
+                win_bg: rgba(30, 32, 38, 1.0),
+                card_bg: rgba(41, 43, 52, 1.0),
+                card_shadow: rgba(0, 0, 0, 0.26),
                 card_border: rgba(255, 255, 255, 0.095),
                 card_highlight: rgba(255, 255, 255, 0.085),
-                divider: rgba(255, 255, 255, 0.075),
+                divider: rgba(255, 255, 255, 0.07),
+                group_divider: rgba(255, 255, 255, 0.115),
                 text_primary: rgba(244, 246, 250, 0.96),
                 text_secondary: rgba(162, 168, 182, 0.88),
-                text_section: rgba(152, 158, 174, 0.90),
                 btn_top: rgba(58, 61, 72, 1.0),
                 btn_bot: rgba(47, 50, 60, 1.0),
                 btn_hover_top: rgba(68, 72, 85, 1.0),
@@ -287,15 +281,26 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
     }
 }
 
+fn rect_center(rc: D2D_RECT_F) -> (f32, f32) {
+    ((rc.left + rc.right) * 0.5, (rc.top + rc.bottom) * 0.5)
+}
+
 /// Returns the scaled center coordinate of the Cancel button inside the Settings client area.
 #[must_use]
 pub fn cancel_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
-    let pad = 22.0 * scale;
-    let save_left = (client_w - pad) - 114.0 * scale;
-    let cancel_right = save_left - 10.0 * scale;
-    let cancel_left = cancel_right - 80.0 * scale;
-    let btn_top = client_h - 48.0 * scale;
-    ((cancel_left + cancel_right) * 0.5, btn_top + 16.0 * scale)
+    rect_center(compute_layout(client_w, client_h, scale).cancel_btn)
+}
+
+/// Returns the scaled center coordinate of the Dark theme segment button inside the Settings client area.
+#[must_use]
+pub fn theme_dark_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
+    rect_center(compute_layout(client_w, client_h, scale).theme_dark)
+}
+
+/// Returns the scaled center coordinate of the Reset Default button inside the Settings client area.
+#[must_use]
+pub fn reset_button_center(client_w: f32, client_h: f32, scale: f32) -> (f32, f32) {
+    rect_center(compute_layout(client_w, client_h, scale).reset_btn)
 }
 
 struct SettingsState {
@@ -320,7 +325,6 @@ struct SettingsState {
     rt: ID2D1HwndRenderTarget,
     stroke_round: ID2D1StrokeStyle,
     fmt_header: IDWriteTextFormat,
-    fmt_section: IDWriteTextFormat,
     fmt_title: IDWriteTextFormat,
     fmt_sub: IDWriteTextFormat,
     fmt_keycap: IDWriteTextFormat,
@@ -425,14 +429,13 @@ pub fn open_settings_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, S
         let dwrite: IDWriteFactory =
             DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| format!("{e}"))?;
 
-        let fmt_header = make_fmt(&dwrite, 14.5 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-        let fmt_section = make_fmt(&dwrite, 11.5 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-        let fmt_title = make_fmt(&dwrite, 13.0 * scale, DWRITE_FONT_WEIGHT_MEDIUM, false)?;
-        let fmt_sub = make_fmt(&dwrite, 11.2 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
-        let fmt_keycap = make_fmt(&dwrite, 11.5 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
-        let fmt_btn = make_fmt(&dwrite, 12.2 * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
-        let fmt_seg = make_fmt(&dwrite, 11.8 * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
-        let fmt_status = make_fmt(&dwrite, 11.5 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+        let fmt_header = make_fmt(&dwrite, 13.2 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
+        let fmt_title = make_fmt(&dwrite, 12.8 * scale, DWRITE_FONT_WEIGHT_MEDIUM, false)?;
+        let fmt_sub = make_fmt(&dwrite, 11.0 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+        let fmt_keycap = make_fmt(&dwrite, 11.2 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
+        let fmt_btn = make_fmt(&dwrite, 12.0 * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
+        let fmt_seg = make_fmt(&dwrite, 11.5 * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
+        let fmt_status = make_fmt(&dwrite, 11.2 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
 
         let bool_val = |v: bool| if v { 1.0 } else { 0.0 };
         let theme_val = |t: ThemeMode| match t {
@@ -462,7 +465,6 @@ pub fn open_settings_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, S
             rt,
             stroke_round,
             fmt_header,
-            fmt_section,
             fmt_title,
             fmt_sub,
             fmt_keycap,
@@ -539,13 +541,12 @@ struct LayoutRects {
     header: D2D_RECT_F,
     close_btn: D2D_RECT_F,
     min_btn: D2D_RECT_F,
-    card1: D2D_RECT_F,
+    main_card: D2D_RECT_F,
     row1: D2D_RECT_F,
     row2: D2D_RECT_F,
     hotkey_box: D2D_RECT_F,
     browse_btn: D2D_RECT_F,
     open_btn: D2D_RECT_F,
-    card2: D2D_RECT_F,
     row3: D2D_RECT_F,
     row4: D2D_RECT_F,
     row5: D2D_RECT_F,
@@ -556,203 +557,188 @@ struct LayoutRects {
     theme_light: D2D_RECT_F,
     theme_dark: D2D_RECT_F,
     autostart_toggle: D2D_RECT_F,
-    footer: D2D_RECT_F,
     reset_btn: D2D_RECT_F,
     cancel_btn: D2D_RECT_F,
     save_btn: D2D_RECT_F,
 }
 
+fn compute_layout(client_w: f32, client_h: f32, s: f32) -> LayoutRects {
+    let pad = 18.0 * s;
+    let header_h = 40.0 * s;
+    let header = D2D_RECT_F {
+        left: 0.0,
+        top: 0.0,
+        right: client_w,
+        bottom: header_h,
+    };
+
+    let cap_size = 24.0 * s;
+    let cap_y = (header_h - cap_size) * 0.5;
+    let close_btn = D2D_RECT_F {
+        left: client_w - 12.0 * s - cap_size,
+        top: cap_y,
+        right: client_w - 12.0 * s,
+        bottom: cap_y + cap_size,
+    };
+    let min_btn = D2D_RECT_F {
+        left: close_btn.left - 4.0 * s - cap_size,
+        top: cap_y,
+        right: close_btn.left - 4.0 * s,
+        bottom: cap_y + cap_size,
+    };
+
+    let card_l = pad;
+    let card_r = client_w - pad;
+    let row_h = 56.0 * s;
+
+    let card_top = header_h + 6.0 * s;
+    let row1 = D2D_RECT_F {
+        left: card_l,
+        top: card_top,
+        right: card_r,
+        bottom: card_top + row_h,
+    };
+    let row2 = D2D_RECT_F {
+        left: card_l,
+        top: row1.bottom,
+        right: card_r,
+        bottom: row1.bottom + row_h,
+    };
+    let row3 = D2D_RECT_F {
+        left: card_l,
+        top: row2.bottom,
+        right: card_r,
+        bottom: row2.bottom + row_h,
+    };
+    let row4 = D2D_RECT_F {
+        left: card_l,
+        top: row3.bottom,
+        right: card_r,
+        bottom: row3.bottom + row_h,
+    };
+    let row5 = D2D_RECT_F {
+        left: card_l,
+        top: row4.bottom,
+        right: card_r,
+        bottom: row4.bottom + row_h,
+    };
+    let row6 = D2D_RECT_F {
+        left: card_l,
+        top: row5.bottom,
+        right: card_r,
+        bottom: row5.bottom + row_h,
+    };
+    let main_card = D2D_RECT_F {
+        left: card_l,
+        top: card_top,
+        right: card_r,
+        bottom: row6.bottom,
+    };
+
+    let hotkey_box = D2D_RECT_F {
+        left: card_r - 196.0 * s,
+        top: row1.top + 13.0 * s,
+        right: card_r - 14.0 * s,
+        bottom: row1.bottom - 13.0 * s,
+    };
+
+    let open_btn = D2D_RECT_F {
+        left: card_r - 68.0 * s,
+        top: row2.top + 14.0 * s,
+        right: card_r - 14.0 * s,
+        bottom: row2.bottom - 14.0 * s,
+    };
+    let browse_btn = D2D_RECT_F {
+        left: open_btn.left - 74.0 * s,
+        top: row2.top + 14.0 * s,
+        right: open_btn.left - 8.0 * s,
+        bottom: row2.bottom - 14.0 * s,
+    };
+
+    let toggle_w = 40.0 * s;
+    let toggle_h = 22.0 * s;
+    let mk_toggle = |row: D2D_RECT_F| D2D_RECT_F {
+        left: card_r - 14.0 * s - toggle_w,
+        top: (row.top + row.bottom - toggle_h) * 0.5,
+        right: card_r - 14.0 * s,
+        bottom: (row.top + row.bottom + toggle_h) * 0.5,
+    };
+    let corners_toggle = mk_toggle(row3);
+    let autosave_toggle = mk_toggle(row4);
+    let autostart_toggle = mk_toggle(row6);
+
+    let track_w = 186.0 * s;
+    let track_h = 30.0 * s;
+    let theme_track = D2D_RECT_F {
+        left: card_r - 14.0 * s - track_w,
+        top: (row5.top + row5.bottom - track_h) * 0.5,
+        right: card_r - 14.0 * s,
+        bottom: (row5.top + row5.bottom + track_h) * 0.5,
+    };
+    let mid_x = (theme_track.left + theme_track.right) * 0.5;
+    let theme_light = D2D_RECT_F {
+        left: theme_track.left + 2.5 * s,
+        top: theme_track.top + 2.5 * s,
+        right: mid_x - 1.0 * s,
+        bottom: theme_track.bottom - 2.5 * s,
+    };
+    let theme_dark = D2D_RECT_F {
+        left: mid_x + 1.0 * s,
+        top: theme_track.top + 2.5 * s,
+        right: theme_track.right - 2.5 * s,
+        bottom: theme_track.bottom - 2.5 * s,
+    };
+
+    let btn_bot = client_h - 16.0 * s;
+    let btn_top = btn_bot - 30.0 * s;
+    let reset_btn = D2D_RECT_F {
+        left: card_l,
+        top: btn_top,
+        right: card_l + 84.0 * s,
+        bottom: btn_bot,
+    };
+    let save_btn = D2D_RECT_F {
+        left: card_r - 108.0 * s,
+        top: btn_top,
+        right: card_r,
+        bottom: btn_bot,
+    };
+    let cancel_btn = D2D_RECT_F {
+        left: save_btn.left - 84.0 * s,
+        top: btn_top,
+        right: save_btn.left - 10.0 * s,
+        bottom: btn_bot,
+    };
+
+    LayoutRects {
+        header,
+        close_btn,
+        min_btn,
+        main_card,
+        row1,
+        row2,
+        hotkey_box,
+        browse_btn,
+        open_btn,
+        row3,
+        row4,
+        row5,
+        row6,
+        corners_toggle,
+        autosave_toggle,
+        theme_track,
+        theme_light,
+        theme_dark,
+        autostart_toggle,
+        reset_btn,
+        cancel_btn,
+        save_btn,
+    }
+}
+
 impl SettingsState {
     fn layout(&self) -> LayoutRects {
-        let s = self.scale;
-        let pad = 22.0 * s;
-        let header_h = 56.0 * s;
-        let header = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: self.client_w,
-            bottom: header_h,
-        };
-
-        let cap_size = 28.0 * s;
-        let cap_y = (header_h - cap_size) * 0.5;
-        let close_btn = D2D_RECT_F {
-            left: self.client_w - 14.0 * s - cap_size,
-            top: cap_y,
-            right: self.client_w - 14.0 * s,
-            bottom: cap_y + cap_size,
-        };
-        let min_btn = D2D_RECT_F {
-            left: close_btn.left - 4.0 * s - cap_size,
-            top: cap_y,
-            right: close_btn.left - 4.0 * s,
-            bottom: cap_y + cap_size,
-        };
-
-        let card_l = pad;
-        let card_r = self.client_w - pad;
-        let row_h = 62.0 * s;
-
-        let card1_top = 86.0 * s;
-        let row1 = D2D_RECT_F {
-            left: card_l,
-            top: card1_top,
-            right: card_r,
-            bottom: card1_top + row_h,
-        };
-        let row2 = D2D_RECT_F {
-            left: card_l,
-            top: row1.bottom,
-            right: card_r,
-            bottom: row1.bottom + row_h,
-        };
-        let card1 = D2D_RECT_F {
-            left: card_l,
-            top: card1_top,
-            right: card_r,
-            bottom: row2.bottom,
-        };
-
-        let hotkey_box = D2D_RECT_F {
-            left: card_r - 208.0 * s,
-            top: row1.top + 14.0 * s,
-            right: card_r - 14.0 * s,
-            bottom: row1.bottom - 14.0 * s,
-        };
-
-        let open_btn = D2D_RECT_F {
-            left: card_r - 68.0 * s,
-            top: row2.top + 16.0 * s,
-            right: card_r - 14.0 * s,
-            bottom: row2.bottom - 16.0 * s,
-        };
-        let browse_btn = D2D_RECT_F {
-            left: open_btn.left - 78.0 * s,
-            top: row2.top + 16.0 * s,
-            right: open_btn.left - 8.0 * s,
-            bottom: row2.bottom - 16.0 * s,
-        };
-
-        let card2_top = card1.bottom + 36.0 * s;
-        let row3 = D2D_RECT_F {
-            left: card_l,
-            top: card2_top,
-            right: card_r,
-            bottom: card2_top + row_h,
-        };
-        let row4 = D2D_RECT_F {
-            left: card_l,
-            top: row3.bottom,
-            right: card_r,
-            bottom: row3.bottom + row_h,
-        };
-        let row5 = D2D_RECT_F {
-            left: card_l,
-            top: row4.bottom,
-            right: card_r,
-            bottom: row4.bottom + row_h,
-        };
-        let row6 = D2D_RECT_F {
-            left: card_l,
-            top: row5.bottom,
-            right: card_r,
-            bottom: row5.bottom + row_h,
-        };
-        let card2 = D2D_RECT_F {
-            left: card_l,
-            top: card2_top,
-            right: card_r,
-            bottom: row6.bottom,
-        };
-
-        let toggle_w = 42.0 * s;
-        let toggle_h = 24.0 * s;
-        let mk_toggle = |row: D2D_RECT_F| D2D_RECT_F {
-            left: card_r - 14.0 * s - toggle_w,
-            top: (row.top + row.bottom - toggle_h) * 0.5,
-            right: card_r - 14.0 * s,
-            bottom: (row.top + row.bottom + toggle_h) * 0.5,
-        };
-        let corners_toggle = mk_toggle(row3);
-        let autosave_toggle = mk_toggle(row4);
-        let autostart_toggle = mk_toggle(row6);
-
-        let track_w = 196.0 * s;
-        let track_h = 32.0 * s;
-        let theme_track = D2D_RECT_F {
-            left: card_r - 14.0 * s - track_w,
-            top: (row5.top + row5.bottom - track_h) * 0.5,
-            right: card_r - 14.0 * s,
-            bottom: (row5.top + row5.bottom + track_h) * 0.5,
-        };
-        let mid_x = (theme_track.left + theme_track.right) * 0.5;
-        let theme_light = D2D_RECT_F {
-            left: theme_track.left + 2.5 * s,
-            top: theme_track.top + 2.5 * s,
-            right: mid_x - 1.0 * s,
-            bottom: theme_track.bottom - 2.5 * s,
-        };
-        let theme_dark = D2D_RECT_F {
-            left: mid_x + 1.0 * s,
-            top: theme_track.top + 2.5 * s,
-            right: theme_track.right - 2.5 * s,
-            bottom: theme_track.bottom - 2.5 * s,
-        };
-
-        let footer_h = 64.0 * s;
-        let footer = D2D_RECT_F {
-            left: 0.0,
-            top: self.client_h - footer_h,
-            right: self.client_w,
-            bottom: self.client_h,
-        };
-        let btn_top = self.client_h - 48.0 * s;
-        let btn_bot = btn_top + 32.0 * s;
-        let reset_btn = D2D_RECT_F {
-            left: card_l,
-            top: btn_top,
-            right: card_l + 88.0 * s,
-            bottom: btn_bot,
-        };
-        let save_btn = D2D_RECT_F {
-            left: card_r - 114.0 * s,
-            top: btn_top,
-            right: card_r,
-            bottom: btn_bot,
-        };
-        let cancel_btn = D2D_RECT_F {
-            left: save_btn.left - 90.0 * s,
-            top: btn_top,
-            right: save_btn.left - 10.0 * s,
-            bottom: btn_bot,
-        };
-
-        LayoutRects {
-            header,
-            close_btn,
-            min_btn,
-            card1,
-            row1,
-            row2,
-            hotkey_box,
-            browse_btn,
-            open_btn,
-            card2,
-            row3,
-            row4,
-            row5,
-            row6,
-            corners_toggle,
-            autosave_toggle,
-            theme_track,
-            theme_light,
-            theme_dark,
-            autostart_toggle,
-            footer,
-            reset_btn,
-            cancel_btn,
-            save_btn,
-        }
+        compute_layout(self.client_w, self.client_h, self.scale)
     }
 
     fn hit_test(&self, px: f32, py: f32) -> Option<ControlHit> {
@@ -835,23 +821,21 @@ impl SettingsState {
         let p = SettingsPalette::for_mode(self.draft.theme);
         let s = self.scale;
         let rects = self.layout();
-        let pad = 22.0 * s;
+        let pad = 18.0 * s;
 
-        // SAFETY: Renders the entire Mac-style Settings UI onto `self.rt`.
+        // SAFETY: Renders the unified Mac-style Settings UI onto `self.rt`.
         unsafe {
             self.rt.BeginDraw();
             self.rt.Clear(Some(&p.win_bg));
 
             let br_text = solid(&self.rt, p.text_primary)?;
             let br_sub = solid(&self.rt, p.text_secondary)?;
-            let br_section = solid(&self.rt, p.text_section)?;
-            let br_header = solid(&self.rt, p.header_bg)?;
-            let br_footer = solid(&self.rt, p.footer_bg)?;
             let br_card = solid(&self.rt, p.card_bg)?;
             let br_shadow = solid(&self.rt, p.card_shadow)?;
             let br_border = solid(&self.rt, p.card_border)?;
             let br_hi = solid(&self.rt, p.card_highlight)?;
             let br_div = solid(&self.rt, p.divider)?;
+            let br_group_div = solid(&self.rt, p.group_divider)?;
             let br_accent = solid(&self.rt, p.accent)?;
             let br_amber = solid(&self.rt, p.amber)?;
             let br_white = solid(&self.rt, p.white)?;
@@ -859,29 +843,12 @@ impl SettingsState {
             let br_track_bd = solid(&self.rt, p.track_border)?;
             let br_switch_off = solid(&self.rt, p.switch_off)?;
 
-            // Header bar.
-            self.rt.FillRectangle(&rects.header, &br_header);
-            self.rt.DrawLine(
-                Vector2 {
-                    X: 0.0,
-                    Y: rects.header.bottom,
-                },
-                Vector2 {
-                    X: self.client_w,
-                    Y: rects.header.bottom,
-                },
-                &br_div,
-                1.0,
-                None,
-            );
-
-            // Header App logo + Title + Version pill aligned to card left edge.
-            let title_x = pad;
-            let logo_size = 24.0 * s;
+            // Integrated compact header (unified surface, no separate top bar band).
+            let logo_size = 18.0 * s;
             let logo_rc = D2D_RECT_F {
-                left: title_x,
+                left: pad + 2.0 * s,
                 top: (rects.header.bottom - logo_size) * 0.5,
-                right: title_x + logo_size,
+                right: pad + 2.0 * s + logo_size,
                 bottom: (rects.header.bottom + logo_size) * 0.5,
             };
             draw_app_logo(&self.rt, &self.factory, &self.stroke_round, logo_rc, s)?;
@@ -890,7 +857,7 @@ impl SettingsState {
                 &self.fmt_header,
                 &br_text,
                 D2D_RECT_F {
-                    left: logo_rc.right + 10.0 * s,
+                    left: logo_rc.right + 8.0 * s,
                     top: 0.0,
                     right: logo_rc.right + 160.0 * s,
                     bottom: rects.header.bottom,
@@ -898,7 +865,7 @@ impl SettingsState {
                 "Snniip 偏好设置",
             );
 
-            // Windows-style top-right Minimize & Close buttons.
+            // Compact top-right Windows Minimize & Close buttons.
             draw_win_caption_btn(
                 &self.rt,
                 &self.stroke_round,
@@ -920,24 +887,10 @@ impl SettingsState {
                 s,
             );
 
-            // Section 1 header.
-            draw_text(
-                &self.rt,
-                &self.fmt_section,
-                &br_section,
-                D2D_RECT_F {
-                    left: pad + 6.0 * s,
-                    top: rects.header.bottom + 4.0 * s,
-                    right: self.client_w - pad,
-                    bottom: rects.card1.top - 2.0 * s,
-                },
-                "捕获与存储",
-            );
-
-            // Card 1.
+            // Unified single settings panel holding all 6 settings seamlessly.
             draw_card_surface(
                 &self.rt,
-                rects.card1,
+                rects.main_card,
                 12.0 * s,
                 &br_shadow,
                 &br_card,
@@ -945,7 +898,12 @@ impl SettingsState {
                 &br_hi,
                 s,
             );
-            draw_row_divider(&self.rt, rects.row1, pad + 54.0 * s, &br_div);
+            let div_indent = pad + 50.0 * s;
+            draw_row_divider(&self.rt, rects.row1, div_indent, &br_div, s);
+            draw_row_divider(&self.rt, rects.row2, pad + 14.0 * s, &br_group_div, s);
+            draw_row_divider(&self.rt, rects.row3, div_indent, &br_div, s);
+            draw_row_divider(&self.rt, rects.row4, div_indent, &br_div, s);
+            draw_row_divider(&self.rt, rects.row5, div_indent, &br_div, s);
 
             // Row 1: Global hotkey + Mac keycaps.
             draw_row_meta(
@@ -1002,35 +960,6 @@ impl SettingsState {
                 &p,
                 &br_text,
             )?;
-
-            // Section 2 header.
-            draw_text(
-                &self.rt,
-                &self.fmt_section,
-                &br_section,
-                D2D_RECT_F {
-                    left: pad + 6.0 * s,
-                    top: rects.card1.bottom + 8.0 * s,
-                    right: self.client_w - pad,
-                    bottom: rects.card2.top - 2.0 * s,
-                },
-                "外观与行为",
-            );
-
-            // Card 2.
-            draw_card_surface(
-                &self.rt,
-                rects.card2,
-                12.0 * s,
-                &br_shadow,
-                &br_card,
-                &br_border,
-                &br_hi,
-                s,
-            );
-            draw_row_divider(&self.rt, rects.row3, pad + 54.0 * s, &br_div);
-            draw_row_divider(&self.rt, rects.row4, pad + 54.0 * s, &br_div);
-            draw_row_divider(&self.rt, rects.row5, pad + 54.0 * s, &br_div);
 
             // Row 3: Rounded corners.
             draw_row_meta(
@@ -1143,22 +1072,7 @@ impl SettingsState {
                 s,
             );
 
-            // Footer bar.
-            self.rt.FillRectangle(&rects.footer, &br_footer);
-            self.rt.DrawLine(
-                Vector2 {
-                    X: 0.0,
-                    Y: rects.footer.top,
-                },
-                Vector2 {
-                    X: self.client_w,
-                    Y: rects.footer.top,
-                },
-                &br_div,
-                1.0,
-                None,
-            );
-
+            // Integrated bottom actions directly on the unified surface.
             self.draw_skeuo_button(
                 rects.reset_btn,
                 "恢复默认",
@@ -1702,6 +1616,7 @@ unsafe fn draw_row_divider(
     row: D2D_RECT_F,
     indent_left: f32,
     br_div: &ID2D1SolidColorBrush,
+    s: f32,
 ) {
     // SAFETY: Called within active `BeginDraw`/`EndDraw`.
     unsafe {
@@ -1711,7 +1626,7 @@ unsafe fn draw_row_divider(
                 Y: row.bottom,
             },
             Vector2 {
-                X: row.right - 14.0,
+                X: row.right - 14.0 * s,
                 Y: row.bottom,
             },
             br_div,
@@ -1769,7 +1684,7 @@ unsafe fn draw_win_caption_btn(
             return;
         };
         if is_close {
-            let d = 4.2 * s;
+            let d = 3.8 * s;
             rt.DrawLine(
                 Vector2 {
                     X: cx - d,
@@ -1797,7 +1712,7 @@ unsafe fn draw_win_caption_btn(
                 stroke,
             );
         } else {
-            let d = 4.6 * s;
+            let d = 4.2 * s;
             rt.DrawLine(
                 Vector2 { X: cx - d, Y: cy },
                 Vector2 { X: cx + d, Y: cy },
@@ -1827,21 +1742,21 @@ unsafe fn draw_app_logo(
         )?;
         let rr = D2D1_ROUNDED_RECT {
             rect,
-            radiusX: 6.5 * s,
-            radiusY: 6.5 * s,
+            radiusX: 5.0 * s,
+            radiusY: 5.0 * s,
         };
         rt.FillRoundedRectangle(&rr, &grad);
 
         let hi = solid(rt, rgba(255, 255, 255, 0.35))?;
-        rt.DrawRoundedRectangle(&rr, &hi, 0.9 * s, None);
+        rt.DrawRoundedRectangle(&rr, &hi, 0.85 * s, None);
 
         let white = solid(rt, rgba(255, 255, 255, 0.96))?;
-        let pad = 5.8 * s;
+        let pad = 4.4 * s;
         let l = rect.left + pad;
         let t = rect.top + pad;
         let r = rect.right - pad;
         let b = rect.bottom - pad;
-        let arm = 3.6 * s;
+        let arm = 2.8 * s;
 
         let path = factory.CreatePathGeometry().map_err(|e| format!("{e}"))?;
         let sink = path.Open().map_err(|e| format!("{e}"))?;
@@ -1866,7 +1781,7 @@ unsafe fn draw_app_logo(
         sink.AddLine(Vector2 { X: l, Y: b - arm });
         sink.EndFigure(D2D1_FIGURE_END_OPEN);
         sink.Close().map_err(|e| format!("{e}"))?;
-        rt.DrawGeometry(&path, &white, 1.55 * s, stroke);
+        rt.DrawGeometry(&path, &white, 1.35 * s, stroke);
     }
     Ok(())
 }
@@ -1887,7 +1802,7 @@ unsafe fn draw_row_meta(
     text_right: f32,
     s: f32,
 ) -> Result<(), String> {
-    let icon_size = 28.0 * s;
+    let icon_size = 26.0 * s;
     let icon_left = row.left + 14.0 * s;
     let icon_top = (row.top + row.bottom - icon_size) * 0.5;
     let icon_rc = D2D_RECT_F {
@@ -1911,8 +1826,8 @@ unsafe fn draw_row_meta(
         let grad = vgrad(rt, icon_rc.top, icon_rc.bottom, c_top, c_bot)?;
         let rr = D2D1_ROUNDED_RECT {
             rect: icon_rc,
-            radiusX: 7.5 * s,
-            radiusY: 7.5 * s,
+            radiusX: 7.0 * s,
+            radiusY: 7.0 * s,
         };
         rt.FillRoundedRectangle(&rr, &grad);
         let hi = solid(rt, rgba(255, 255, 255, 0.30))?;
@@ -1921,7 +1836,7 @@ unsafe fn draw_row_meta(
         let glyph = solid(rt, rgba(255, 255, 255, 0.96))?;
         draw_badge_glyph(rt, factory, stroke, icon_rc, kind, &glyph, s)?;
 
-        let text_left = icon_rc.right + 12.0 * s;
+        let text_left = icon_rc.right + 11.0 * s;
         let mid_y = (row.top + row.bottom) * 0.5;
         draw_text(
             rt,
@@ -1929,7 +1844,7 @@ unsafe fn draw_row_meta(
             br_title,
             D2D_RECT_F {
                 left: text_left,
-                top: row.top + 9.0 * s,
+                top: row.top + 7.5 * s,
                 right: text_right,
                 bottom: mid_y + 2.0 * s,
             },
@@ -1943,7 +1858,7 @@ unsafe fn draw_row_meta(
                 left: text_left,
                 top: mid_y - 1.0 * s,
                 right: text_right,
-                bottom: row.bottom - 9.0 * s,
+                bottom: row.bottom - 7.5 * s,
             },
             subtitle,
         );

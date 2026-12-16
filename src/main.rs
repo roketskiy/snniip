@@ -837,7 +837,7 @@ fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> R
     let cw = (client.right - client.left) as f32;
     let ch = (client.bottom - client.top) as f32;
     let scale = win32::dpi::window_dpi_scale(sh).max(1.0);
-    if cw < 560.0 * scale || ch < 540.0 * scale {
+    if cw < 536.0 * scale || ch < 420.0 * scale {
         return Err(format!(
             "settings client area too small for DPI scale {scale}: {cw}x{ch}"
         ));
@@ -854,9 +854,7 @@ fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> R
     capture::save_bgra_png(&out_dir.join("e2e_settings_light.png"), &l_bgra, l_w, l_h)?;
     capture::save_bgra_png(&out_dir.join("e2e_settings_window.png"), &l_bgra, l_w, l_h)?;
 
-    // Click Dark segmented control button on Row 5 (card2_top=246, row5=[370..432], track right=cw-36).
-    let dark_x = cw - (22.0 + 14.0 + 48.0) * scale;
-    let dark_y = (86.0 + 124.0 + 36.0 + 124.0 + 31.0) * scale;
+    let (dark_x, dark_y) = ui::settings_window::theme_dark_button_center(cw, ch, scale);
     send_click(sh, dark_x, dark_y);
     for _ in 0..16 {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -867,9 +865,7 @@ fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> R
     let (d_bgra, d_w, d_h) = snap_dark.crop_bgra(win_rect);
     capture::save_bgra_png(&out_dir.join("e2e_settings_dark.png"), &d_bgra, d_w, d_h)?;
 
-    // Click Reset Default button at bottom-left, then Cancel button at bottom-right.
-    let reset_x = (22.0 + 44.0) * scale;
-    let reset_y = ch - 32.0 * scale;
+    let (reset_x, reset_y) = ui::settings_window::reset_button_center(cw, ch, scale);
     send_click(sh, reset_x, reset_y);
     pump_messages();
 
