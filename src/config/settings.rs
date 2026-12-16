@@ -29,6 +29,7 @@ pub struct AppConfig {
     pub adapt_window_corners: bool,
     pub auto_save_on_copy: bool,
     pub auto_start: bool,
+    pub onboarding_completed: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -39,6 +40,8 @@ struct StoredConfig {
     adapt_window_corners: bool,
     auto_save_on_copy: bool,
     auto_start: bool,
+    #[serde(default)]
+    onboarding_completed: bool,
 }
 
 impl Default for AppConfig {
@@ -50,6 +53,7 @@ impl Default for AppConfig {
             adapt_window_corners: true,
             auto_save_on_copy: false,
             auto_start: false,
+            onboarding_completed: false,
         }
     }
 }
@@ -93,6 +97,7 @@ impl AppConfig {
             adapt_window_corners: parsed.adapt_window_corners,
             auto_save_on_copy: parsed.auto_save_on_copy,
             auto_start: parsed.auto_start,
+            onboarding_completed: parsed.onboarding_completed,
         }
     }
 
@@ -115,6 +120,7 @@ impl AppConfig {
             adapt_window_corners: self.adapt_window_corners,
             auto_save_on_copy: self.auto_save_on_copy,
             auto_start: self.auto_start,
+            onboarding_completed: self.onboarding_completed,
         };
         let text = toml::to_string_pretty(&stored)
             .map_err(|err| format!("failed to serialize config: {err}"))?;

@@ -61,6 +61,9 @@ use crate::ui::settings_window::WM_SETTINGS_SAVED;
 use crate::ui::settings_window::open_settings_window;
 use crate::ui::toast::WM_TOAST_CLOSED;
 use crate::ui::toast::show_capture_toast_with_notify;
+use crate::ui::welcome_window::WM_WELCOME_CLOSED;
+use crate::ui::welcome_window::WM_WELCOME_FINISHED;
+use crate::ui::welcome_window::open_welcome_window;
 use crate::win32::HotkeyGuard;
 use crate::win32::TrayCommand;
 use crate::win32::TrayIcon;
@@ -89,6 +92,7 @@ struct AppState {
     spawn_pin_msg: u32,
     capture_child: Option<Child>,
     settings_child: Option<Child>,
+    welcome_child: Option<Child>,
     pin_hwnds: Vec<HWND>,
     tray_menu_open: bool,
 }
@@ -146,6 +150,7 @@ pub fn run_app() -> Result<(), String> {
             spawn_pin_msg,
             capture_child: None,
             settings_child: None,
+            welcome_child: None,
             pin_hwnds: Vec::new(),
             tray_menu_open: false,
         });
@@ -153,7 +158,9 @@ pub fn run_app() -> Result<(), String> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
         let _ = SetTimer(Some(hwnd), IDLE_TRIM_TIMER_ID, 800, None);
 
-        if hk_ok {
+        if !(*state_ptr).config.onboarding_completed {
+            (*state_ptr).open_welcome(hwnd);
+        } else if hk_ok {
             (*state_ptr).spawn_toast_worker(
                 "Snniip 已就绪",
                 &format!("按 {hk_label} 截图 · 右键托盘设置"),
@@ -186,6 +193,11 @@ impl AppState {
             && !matches!(child.try_wait(), Ok(None))
         {
             self.settings_child = None;
+        }
+        if let Some(ref mut child) = self.welcome_child
+            && !matches!(child.try_wait(), Ok(None))
+        {
+            self.welcome_child = None;
         }
     }
 
@@ -239,6 +251,32 @@ impl AppState {
         }
     }
 
+    fn open_welcome(&mut self, hwnd: HWND) {
+        // SAFETY: Checks if a Welcome window is already open across processes.
+        unsafe {
+            if let Ok(existing) = FindWindowW(w!("SnniipWelcomeClass"), PCWSTR::null())
+                && !existing.is_invalid()
+            {
+                let _ = SetForegroundWindow(existing);
+                return;
+            }
+        }
+        self.reap_children();
+        if self.welcome_child.is_some() {
+            return;
+        }
+        if let Ok(exe) = env::current_exe()
+            && let Ok(child) = Command::new(exe).arg("--worker-welcome").spawn()
+        {
+            // SAFETY: Grants the spawned Welcome worker permission to take foreground focus.
+            unsafe {
+                let _ = AllowSetForegroundWindow(child.id());
+            }
+            self.welcome_child = Some(child);
+            Self::schedule_idle_trim(hwnd, 1200);
+        }
+    }
+
     fn spawn_toast_worker(&self, title: &str, subtitle: &str) {
         let theme_arg = match self.config.theme {
             ThemeMode::Light => "light",
@@ -252,9 +290,12 @@ impl AppState {
     }
 
     fn reload_and_apply_config(&mut self, hwnd: HWND) {
+        let was_onboarding = !self.config.onboarding_completed;
         let mut new_cfg = AppConfig::load();
+        let mut hk_conflict = false;
         if new_cfg.hotkey != self.config.hotkey {
             if self.hotkey_guard.register(new_cfg.hotkey).is_err() {
+                hk_conflict = true;
                 let fallback = self.hotkey_guard.current().unwrap_or(self.config.hotkey);
                 new_cfg.hotkey = fallback;
                 let _ = new_cfg.save();
@@ -266,6 +307,20 @@ impl AppState {
             let _ = set_auto_start(new_cfg.auto_start);
         }
         self.config = new_cfg;
+        if was_onboarding && self.config.onboarding_completed && !hk_conflict {
+            let hk_label = self.config.hotkey.to_string();
+            if self.hotkey_guard.current().is_some() {
+                self.spawn_toast_worker(
+                    "Snniip 已就绪",
+                    &format!("按 {hk_label} 截图 · 右键托盘设置"),
+                );
+            } else {
+                self.spawn_toast_worker(
+                    "Snniip 已启动（快捷键冲突）",
+                    &format!("{hk_label} 已被占用 · 请在设置中修改"),
+                );
+            }
+        }
         Self::schedule_idle_trim(hwnd, 800);
     }
 
@@ -701,6 +756,66 @@ unsafe extern "system" fn settings_worker_proc(
                 LRESULT(0)
             }
             WM_SETTINGS_CLOSED => {
+                let _ = DestroyWindow(hwnd);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Short-lived worker process entrypoint for the first-run Welcome window.
+pub fn run_welcome_worker() -> Result<(), String> {
+    // SAFETY: Brings any already-open Welcome window to foreground before creating a new one.
+    unsafe {
+        if let Ok(existing) = FindWindowW(w!("SnniipWelcomeClass"), PCWSTR::null())
+            && !existing.is_invalid()
+        {
+            let _ = SetForegroundWindow(existing);
+            return Ok(());
+        }
+    }
+
+    let config = AppConfig::load();
+    let worker_hwnd =
+        create_worker_message_hwnd(w!("SnniipWelcomeWorkerClass"), welcome_worker_proc)?;
+    if let Err(err) = open_welcome_window(worker_hwnd, config) {
+        // SAFETY: Destroys `worker_hwnd` on startup failure.
+        unsafe {
+            let _ = DestroyWindow(worker_hwnd);
+        }
+        return Err(err);
+    }
+    run_worker_message_loop();
+    Ok(())
+}
+
+unsafe extern "system" fn welcome_worker_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: Handles welcome completion/close notifications and forwards config reload to the host.
+    unsafe {
+        match msg {
+            WM_WELCOME_FINISHED => {
+                let cfg_ptr = lparam.0 as *mut AppConfig;
+                if !cfg_ptr.is_null() {
+                    let mut new_cfg = *Box::from_raw(cfg_ptr);
+                    new_cfg.onboarding_completed = true;
+                    let _ = new_cfg.save();
+                    let reload_msg = reload_config_message_id();
+                    if reload_msg != 0
+                        && let Some(host) = find_app_host_hwnd()
+                    {
+                        let _ = PostMessageW(Some(host), reload_msg, WPARAM(0), LPARAM(0));
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_WELCOME_CLOSED => {
                 let _ = DestroyWindow(hwnd);
                 PostQuitMessage(0);
                 LRESULT(0)

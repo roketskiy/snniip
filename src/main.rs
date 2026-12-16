@@ -81,6 +81,14 @@ fn main() {
                 1
             }
         }
+    } else if args.iter().any(|a| a == "--worker-welcome") {
+        match app::run_welcome_worker() {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("snniip welcome worker error: {err}");
+                1
+            }
+        }
     } else if let Some(idx) = args.iter().position(|a| a == "--worker-toast") {
         let theme = args.get(idx + 1).map(String::as_str).unwrap_or("light");
         let title = args.get(idx + 2).map(String::as_str).unwrap_or("Snniip");
@@ -413,6 +421,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         adapt_window_corners: true,
         auto_save_on_copy: true,
         auto_start: false,
+        onboarding_completed: true,
     };
     cfg.save_to(&cfg_path)?;
     let reloaded = config::AppConfig::load_from(&cfg_path);
@@ -429,10 +438,11 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     }
     hk_guard.unregister();
 
-    // 5. Real Win32 interactive E2E tests (Overlay all 7 tools + Pin + Settings + Toasts).
+    // 5. Real Win32 interactive E2E tests (Overlay all 7 tools + Pin + Settings + Welcome + Toasts).
     verify_interactive_overlay(&sample_frame, win_rect, win_radius, bounds)?;
     verify_interactive_pin(&exp_bgra, exp_w, exp_h, out_dir)?;
     verify_interactive_settings(out_dir, bounds)?;
+    verify_interactive_welcome(out_dir, bounds)?;
     verify_interactive_toasts(&exp_bgra, exp_w, exp_h)?;
     verify_tray_menu_no_activate_and_auto_dismiss()?;
 
@@ -518,7 +528,7 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
         capture::CaptureEngine::Gdi => "GDI",
     };
     let report = format!(
-        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"renderer_init_ms\": {:.2},\n  \"frame_bench_avg_ms\": {:.3},\n  \"frame_bench_max_ms\": {:.3},\n  \"tray_menu_render_avg_ms\": {:.3},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"interactive_overlay\": true,\n  \"interactive_pin\": true,\n  \"interactive_settings\": true,\n  \"interactive_toasts\": true,\n  \"interactive_tray_menu\": true,\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
+        "{{\n  \"status\": \"PASS\",\n  \"engine\": \"{engine_name}\",\n  \"capture_ms\": {:.2},\n  \"renderer_init_ms\": {:.2},\n  \"frame_bench_avg_ms\": {:.3},\n  \"frame_bench_max_ms\": {:.3},\n  \"tray_menu_render_avg_ms\": {:.3},\n  \"resolution\": \"{}x{}\",\n  \"detected_windows\": {},\n  \"sample_window_corner_radius\": {:.2},\n  \"custom_hotkey\": \"{}\",\n  \"interactive_overlay\": true,\n  \"interactive_pin\": true,\n  \"interactive_settings\": true,\n  \"interactive_welcome\": true,\n  \"interactive_toasts\": true,\n  \"interactive_tray_menu\": true,\n  \"clipboard_png\": {},\n  \"clipboard_dib\": {}\n}}\n",
         frame.capture_ms,
         renderer_init_ms,
         frame_bench_avg_ms,
@@ -543,6 +553,8 @@ struct E2eAppEvents {
     overlay_copied: bool,
     pin_closed: bool,
     settings_closed: bool,
+    welcome_finished_cfg: Option<config::AppConfig>,
+    welcome_closed: bool,
 }
 
 unsafe extern "system" fn e2e_app_wnd_proc(
@@ -571,6 +583,17 @@ unsafe extern "system" fn e2e_app_wnd_proc(
             }
             if msg == ui::settings_window::WM_SETTINGS_CLOSED {
                 ev.settings_closed = true;
+                return LRESULT(0);
+            }
+            if msg == ui::welcome_window::WM_WELCOME_FINISHED {
+                if lparam.0 != 0 {
+                    let cfg = *Box::from_raw(lparam.0 as *mut config::AppConfig);
+                    ev.welcome_finished_cfg = Some(cfg);
+                }
+                return LRESULT(0);
+            }
+            if msg == ui::welcome_window::WM_WELCOME_CLOSED {
+                ev.welcome_closed = true;
                 return LRESULT(0);
             }
         }
@@ -879,6 +902,73 @@ fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> R
     }
     if !events.settings_closed {
         return Err("interactive settings window did not emit WM_SETTINGS_CLOSED".to_owned());
+    }
+    Ok(())
+}
+
+fn verify_interactive_welcome(out_dir: &Path, bounds: win32::ScreenBounds) -> Result<(), String> {
+    let mut events = E2eAppEvents::default();
+    let host = create_e2e_host_hwnd(&mut events)?;
+    let wh = ui::welcome_window::open_welcome_window(host, config::AppConfig::default())?;
+    pump_messages();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+
+    let mut rc = RECT::default();
+    let mut client = RECT::default();
+    // SAFETY: Reads live welcome window bounds and client size for DPI fit and screenshot capture.
+    unsafe {
+        let _ = GetWindowRect(wh, &mut rc);
+        let _ = GetClientRect(wh, &mut client);
+    }
+    let cw = (client.right - client.left) as f32;
+    let ch = (client.bottom - client.top) as f32;
+    let scale = win32::dpi::window_dpi_scale(wh).max(1.0);
+    if cw < 528.0 * scale || ch < 476.0 * scale {
+        return Err(format!(
+            "welcome client area too small for DPI scale {scale}: {cw}x{ch}"
+        ));
+    }
+
+    let snap_light = capture::capture_virtual_screen(bounds)?;
+    let win_rect = capture::RectI {
+        x: rc.left,
+        y: rc.top,
+        width: rc.right - rc.left,
+        height: rc.bottom - rc.top,
+    };
+    let (l_bgra, l_w, l_h) = snap_light.crop_bgra(win_rect);
+    capture::save_bgra_png(&out_dir.join("e2e_welcome_light.png"), &l_bgra, l_w, l_h)?;
+
+    let (dark_x, dark_y) = ui::welcome_window::theme_dark_button_center(cw, ch, scale);
+    send_click(wh, dark_x, dark_y);
+    for _ in 0..16 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        pump_messages();
+    }
+
+    let snap_dark = capture::capture_virtual_screen(bounds)?;
+    let (d_bgra, d_w, d_h) = snap_dark.crop_bgra(win_rect);
+    capture::save_bgra_png(&out_dir.join("e2e_welcome_dark.png"), &d_bgra, d_w, d_h)?;
+
+    let (start_x, start_y) = ui::welcome_window::start_button_center(cw, ch, scale);
+    send_click(wh, start_x, start_y);
+    pump_messages();
+
+    // SAFETY: Destroys temporary E2E host window.
+    unsafe {
+        let _ = DestroyWindow(host);
+    }
+    let finished = events
+        .welcome_finished_cfg
+        .ok_or_else(|| "interactive welcome window did not emit WM_WELCOME_FINISHED".to_owned())?;
+    if !finished.onboarding_completed || finished.theme != config::ThemeMode::Dark {
+        return Err(format!(
+            "unexpected welcome finished config: onboarding_completed={}, theme={:?}",
+            finished.onboarding_completed, finished.theme
+        ));
+    }
+    if !events.welcome_closed {
+        return Err("interactive welcome window did not emit WM_WELCOME_CLOSED".to_owned());
     }
     Ok(())
 }

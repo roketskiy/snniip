@@ -3,6 +3,7 @@
 pub mod annotation;
 pub mod d2d_renderer;
 pub mod loupe;
+pub mod mac_controls;
 pub mod overlay;
 pub mod pin_window;
 pub mod settings_window;
@@ -11,3 +12,4 @@ pub mod theme;
 pub mod toast;
 pub mod toolbar;
 pub mod tray_menu;
+pub mod welcome_window;

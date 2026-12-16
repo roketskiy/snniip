@@ -533,7 +533,7 @@ fn build_menu_state(
         &mut items,
         &mut y,
         TrayCommand::OpenSettings,
-        "偏好设置...",
+        "设置",
         String::new(),
         MenuIcon::Settings,
         false,
