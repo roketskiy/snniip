@@ -13,13 +13,11 @@ use windows::Win32::Graphics::Direct2D::D2D1_FACTORY_TYPE_SINGLE_THREADED;
 use windows::Win32::Graphics::Direct2D::D2D1_HWND_RENDER_TARGET_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_LINE_JOIN_ROUND;
 use windows::Win32::Graphics::Direct2D::D2D1_RENDER_TARGET_PROPERTIES;
-use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::Win32::Graphics::Direct2D::D2D1_STROKE_STYLE_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE;
 use windows::Win32::Graphics::Direct2D::D2D1CreateFactory;
 use windows::Win32::Graphics::Direct2D::ID2D1Factory;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
-use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
 use windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FACTORY_TYPE_SHARED;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
@@ -124,8 +122,8 @@ pub const WM_WELCOME_FINISHED: u32 = WM_APP + 24;
 pub const WM_WELCOME_CLOSED: u32 = WM_APP + 25;
 
 const ANIM_TIMER_ID: usize = 1;
-const LOGICAL_W: f32 = 576.0;
-const LOGICAL_H: f32 = 552.0;
+const LOGICAL_W: f32 = 572.0;
+const LOGICAL_H: f32 = 434.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ControlHit {
@@ -185,16 +183,13 @@ struct WelcomeState {
     factory: ID2D1Factory,
     rt: ID2D1HwndRenderTarget,
     stroke_round: ID2D1StrokeStyle,
-    fmt_header: IDWriteTextFormat,
     fmt_hero_title: IDWriteTextFormat,
-    fmt_hero_sub: IDWriteTextFormat,
-    fmt_chip: IDWriteTextFormat,
     fmt_title: IDWriteTextFormat,
     fmt_sub: IDWriteTextFormat,
     fmt_keycap: IDWriteTextFormat,
     fmt_btn: IDWriteTextFormat,
     fmt_seg: IDWriteTextFormat,
-    fmt_tip: IDWriteTextFormat,
+    fmt_status: IDWriteTextFormat,
 }
 
 /// Opens the first-run Welcome & Quick-Setup window.
@@ -285,16 +280,13 @@ pub fn open_welcome_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, St
         let dwrite: IDWriteFactory =
             DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| format!("{e}"))?;
 
-        let fmt_header = make_fmt(&dwrite, 13.0 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-        let fmt_hero_title = make_fmt(&dwrite, 18.0 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-        let fmt_hero_sub = make_fmt(&dwrite, 11.5 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
-        let fmt_chip = make_fmt(&dwrite, 10.8 * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
+        let fmt_hero_title = make_fmt(&dwrite, 18.5 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
         let fmt_title = make_fmt(&dwrite, 12.8 * scale, DWRITE_FONT_WEIGHT_MEDIUM, false)?;
         let fmt_sub = make_fmt(&dwrite, 11.0 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
         let fmt_keycap = make_fmt(&dwrite, 11.2 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
         let fmt_btn = make_fmt(&dwrite, 12.2 * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
         let fmt_seg = make_fmt(&dwrite, 11.5 * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
-        let fmt_tip = make_fmt(&dwrite, 11.0 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+        let fmt_status = make_fmt(&dwrite, 11.0 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
 
         let bool_val = |v: bool| if v { 1.0 } else { 0.0 };
         let theme_val = |t: ThemeMode| match t {
@@ -326,16 +318,13 @@ pub fn open_welcome_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, St
             factory,
             rt,
             stroke_round,
-            fmt_header,
             fmt_hero_title,
-            fmt_hero_sub,
-            fmt_chip,
             fmt_title,
             fmt_sub,
             fmt_keycap,
             fmt_btn,
             fmt_seg,
-            fmt_tip,
+            fmt_status,
         });
         let ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
@@ -378,8 +367,6 @@ struct LayoutRects {
     min_btn: D2D_RECT_F,
     hero_logo: D2D_RECT_F,
     hero_title: D2D_RECT_F,
-    hero_sub: D2D_RECT_F,
-    chips: [D2D_RECT_F; 3],
     setup_card: D2D_RECT_F,
     row1: D2D_RECT_F,
     row2: D2D_RECT_F,
@@ -395,14 +382,13 @@ struct LayoutRects {
     theme_light: D2D_RECT_F,
     theme_dark: D2D_RECT_F,
     autostart_toggle: D2D_RECT_F,
-    tip_row: D2D_RECT_F,
     skip_btn: D2D_RECT_F,
     start_btn: D2D_RECT_F,
 }
 
 fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> LayoutRects {
     let pad = 20.0 * s;
-    let header_h = 38.0 * s;
+    let header_h = 34.0 * s;
     let header = D2D_RECT_F {
         left: 0.0,
         top: 0.0,
@@ -425,51 +411,25 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> L
         bottom: cap_y + cap_size,
     };
 
-    let logo_size = 46.0 * s;
-    let hero_top = header_h + 10.0 * s;
+    let logo_size = 40.0 * s;
+    let hero_top = 26.0 * s;
     let hero_logo = D2D_RECT_F {
         left: pad + 2.0 * s,
         top: hero_top,
         right: pad + 2.0 * s + logo_size,
         bottom: hero_top + logo_size,
     };
-    let text_x = hero_logo.right + 14.0 * s;
     let hero_title = D2D_RECT_F {
-        left: text_x,
-        top: hero_top + 1.0 * s,
-        right: client_w - pad,
-        bottom: hero_top + 25.0 * s,
+        left: hero_logo.right + 14.0 * s,
+        top: hero_top,
+        right: min_btn.left - 12.0 * s,
+        bottom: hero_logo.bottom,
     };
-    let hero_sub = D2D_RECT_F {
-        left: text_x,
-        top: hero_top + 25.0 * s,
-        right: client_w - pad,
-        bottom: hero_top + 45.0 * s,
-    };
-
-    let chip_top = hero_logo.bottom + 14.0 * s;
-    let chip_h = 24.0 * s;
-    let chip_gap = 8.0 * s;
-    let chip_widths = match language {
-        Language::Zh => [118.0 * s, 114.0 * s, 114.0 * s],
-        Language::En => [150.0 * s, 122.0 * s, 98.0 * s],
-    };
-    let mut cx = pad;
-    let mut chips = [D2D_RECT_F::default(); 3];
-    for (idx, w) in chip_widths.iter().enumerate() {
-        chips[idx] = D2D_RECT_F {
-            left: cx,
-            top: chip_top,
-            right: cx + *w,
-            bottom: chip_top + chip_h,
-        };
-        cx += *w + chip_gap;
-    }
 
     let card_l = pad;
     let card_r = client_w - pad;
     let row_h = 56.0 * s;
-    let card_top = chip_top + chip_h + 14.0 * s;
+    let card_top = hero_logo.bottom + 18.0 * s;
 
     let row1 = D2D_RECT_F {
         left: card_l,
@@ -557,13 +517,6 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> L
         bottom: (row5.top + row5.bottom + toggle_h) * 0.5,
     };
 
-    let tip_row = D2D_RECT_F {
-        left: card_l + 2.0 * s,
-        top: setup_card.bottom + 10.0 * s,
-        right: card_r,
-        bottom: setup_card.bottom + 30.0 * s,
-    };
-
     let btn_bot = client_h - 18.0 * s;
     let btn_top = btn_bot - 32.0 * s;
     let start_w = match language {
@@ -593,8 +546,6 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> L
         min_btn,
         hero_logo,
         hero_title,
-        hero_sub,
-        chips,
         setup_card,
         row1,
         row2,
@@ -610,7 +561,6 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> L
         theme_light,
         theme_dark,
         autostart_toggle,
-        tip_row,
         skip_btn,
         start_btn,
     }
@@ -725,26 +675,13 @@ impl WelcomeState {
             let br_hi = solid(&self.rt, p.card_highlight)?;
             let br_div = solid(&self.rt, p.divider)?;
             let br_accent = solid(&self.rt, p.accent)?;
-            let br_accent_soft = solid(&self.rt, p.accent_soft)?;
             let br_white = solid(&self.rt, p.white)?;
             let br_track = solid(&self.rt, p.track_bg)?;
             let br_track_bd = solid(&self.rt, p.track_border)?;
             let br_switch_off = solid(&self.rt, p.switch_off)?;
 
-            // Slim integrated header directly on unified surface.
+            // Top-right Windows caption controls directly on the unified surface.
             let pad = 20.0 * s;
-            draw_text(
-                &self.rt,
-                &self.fmt_header,
-                &br_sub,
-                D2D_RECT_F {
-                    left: pad + 2.0 * s,
-                    top: 0.0,
-                    right: pad + 180.0 * s,
-                    bottom: rects.header.bottom,
-                },
-                pick(lang, "首次使用向导", "First-Run Setup"),
-            );
             draw_win_caption_btn(
                 &self.rt,
                 &self.stroke_round,
@@ -764,7 +701,7 @@ impl WelcomeState {
                 s,
             );
 
-            // Hero section: 46x46 viewfinder icon + crisp welcome header.
+            // Clean Hero section: 40x40 viewfinder icon + centered welcome title.
             draw_app_logo(
                 &self.rt,
                 &self.factory,
@@ -779,35 +716,6 @@ impl WelcomeState {
                 rects.hero_title,
                 pick(lang, "欢迎使用 Snniip", "Welcome to Snniip"),
             );
-            draw_text(
-                &self.rt,
-                &self.fmt_hero_sub,
-                &br_sub,
-                rects.hero_sub,
-                pick(
-                    lang,
-                    "极速响应 · Win11 原生硬加速 · 后台空闲仅约 0.1 MB 驻留",
-                    "Instant capture · Hardware accelerated · ~0.1 MB idle footprint",
-                ),
-            );
-
-            // Compact feature highlight chips.
-            let chip_labels = match lang {
-                Language::Zh => ["Win11 圆角自适应", "轻量标注重绘", "即时桌面贴图"],
-                Language::En => ["Win11 Rounded Corners", "Fast Annotations", "Desktop Pin"],
-            };
-            for (chip_rc, label) in rects.chips.iter().zip(chip_labels.iter()) {
-                draw_feature_chip(
-                    &self.rt,
-                    &self.fmt_chip,
-                    *chip_rc,
-                    label,
-                    &br_accent_soft,
-                    &br_border,
-                    &br_accent,
-                    s,
-                );
-            }
 
             // Unified 5-row quick setup card.
             draw_card_surface(
@@ -841,7 +749,7 @@ impl WelcomeState {
                 pick(
                     lang,
                     "切换界面语言 · Switch UI language",
-                    "Choose display language for menus, tooltips, and UI",
+                    "Display language for menus and UI",
                 ),
                 rects.lang_track.left - 14.0 * s,
                 s,
@@ -1006,34 +914,29 @@ impl WelcomeState {
                 s,
             );
 
-            // Tip / status indicator strip.
-            let tip_dot = D2D1_ELLIPSE {
-                point: Vector2 {
-                    X: rects.tip_row.left + 4.0 * s,
-                    Y: (rects.tip_row.top + rects.tip_row.bottom) * 0.5,
-                },
-                radiusX: 3.0 * s,
-                radiusY: 3.0 * s,
-            };
-            self.rt.FillEllipse(&tip_dot, &br_accent);
-            let default_tip = pick(
-                lang,
-                "提示：右键系统托盘图标随时打开「设置」，截图中按 Esc 可快速退出。",
-                "Tip: Right-click the tray icon anytime to open Settings; press Esc to cancel capture.",
-            );
-            let tip_msg = self.status_note.as_deref().unwrap_or(default_tip);
-            draw_text(
-                &self.rt,
-                &self.fmt_tip,
-                &br_sub,
-                D2D_RECT_F {
-                    left: rects.tip_row.left + 12.0 * s,
-                    top: rects.tip_row.top,
-                    right: rects.tip_row.right,
-                    bottom: rects.tip_row.bottom,
-                },
-                tip_msg,
-            );
+            // Optional transient feedback note when recording a hotkey or picking a folder.
+            if let Some(ref note) = self.status_note {
+                let dot_x = pad + 4.0 * s;
+                let dot_y = (rects.skip_btn.top + rects.skip_btn.bottom) * 0.5;
+                let dot = D2D1_ELLIPSE {
+                    point: Vector2 { X: dot_x, Y: dot_y },
+                    radiusX: 3.0 * s,
+                    radiusY: 3.0 * s,
+                };
+                self.rt.FillEllipse(&dot, &br_accent);
+                draw_text(
+                    &self.rt,
+                    &self.fmt_status,
+                    &br_sub,
+                    D2D_RECT_F {
+                        left: dot_x + 8.0 * s,
+                        top: rects.skip_btn.top,
+                        right: rects.skip_btn.left - 10.0 * s,
+                        bottom: rects.skip_btn.bottom,
+                    },
+                    note,
+                );
+            }
 
             // Bottom action buttons.
             draw_skeuo_button(
@@ -1063,32 +966,6 @@ impl WelcomeState {
         }
         Ok(())
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn draw_feature_chip(
-    rt: &ID2D1HwndRenderTarget,
-    fmt: &IDWriteTextFormat,
-    rect: D2D_RECT_F,
-    label: &str,
-    bg: &ID2D1SolidColorBrush,
-    border: &ID2D1SolidColorBrush,
-    fg: &ID2D1SolidColorBrush,
-    s: f32,
-) {
-    let r = (rect.bottom - rect.top) * 0.5;
-    let rr = D2D1_ROUNDED_RECT {
-        rect,
-        radiusX: r,
-        radiusY: r,
-    };
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
-    unsafe {
-        rt.FillRoundedRectangle(&rr, bg);
-        rt.DrawRoundedRectangle(&rr, border, 1.0, None);
-        draw_text(rt, fmt, fg, rect, label);
-    }
-    let _ = s;
 }
 
 unsafe extern "system" fn welcome_wnd_proc(

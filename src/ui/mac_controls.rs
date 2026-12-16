@@ -110,7 +110,6 @@ pub struct SettingsPalette {
     pub accent: D2D1_COLOR_F,
     pub accent_top: D2D1_COLOR_F,
     pub accent_bot: D2D1_COLOR_F,
-    pub accent_soft: D2D1_COLOR_F,
     pub amber: D2D1_COLOR_F,
     pub white: D2D1_COLOR_F,
 }
@@ -150,7 +149,6 @@ impl SettingsPalette {
                 accent: rgba(0, 122, 255, 1.0),
                 accent_top: rgba(26, 138, 255, 1.0),
                 accent_bot: rgba(0, 102, 224, 1.0),
-                accent_soft: rgba(0, 122, 255, 0.10),
                 amber: rgba(245, 158, 11, 1.0),
                 white: rgba(255, 255, 255, 1.0),
             },
@@ -184,7 +182,6 @@ impl SettingsPalette {
                 accent: rgba(10, 132, 255, 1.0),
                 accent_top: rgba(32, 146, 255, 1.0),
                 accent_bot: rgba(0, 112, 232, 1.0),
-                accent_soft: rgba(10, 132, 255, 0.16),
                 amber: rgba(251, 191, 36, 1.0),
                 white: rgba(255, 255, 255, 1.0),
             },

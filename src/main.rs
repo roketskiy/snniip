@@ -942,7 +942,7 @@ fn verify_interactive_welcome(out_dir: &Path, bounds: win32::ScreenBounds) -> Re
     let cw = (client.right - client.left) as f32;
     let ch = (client.bottom - client.top) as f32;
     let scale = win32::dpi::window_dpi_scale(wh).max(1.0);
-    if cw < 528.0 * scale || ch < 476.0 * scale {
+    if cw < 540.0 * scale || ch < 410.0 * scale {
         return Err(format!(
             "welcome client area too small for DPI scale {scale}: {cw}x{ch}"
         ));
