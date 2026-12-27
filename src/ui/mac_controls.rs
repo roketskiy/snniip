@@ -1,4 +1,5 @@
-//! Shared Direct2D micro-skeuomorphic window & control primitives for Settings and Welcome UIs.
+//! Shared Direct2D window & control primitives (components layer) for Settings and Welcome pages.
+//! All colors/sizes come from theme tokens; pages compose, never restyle.
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -8,22 +9,16 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN;
-use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::D2D1_ARC_SEGMENT;
 use windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_LARGE;
 use windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_SMALL;
 use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
 use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
-use windows::Win32::Graphics::Direct2D::D2D1_EXTEND_MODE_CLAMP;
-use windows::Win32::Graphics::Direct2D::D2D1_GAMMA_2_2;
-use windows::Win32::Graphics::Direct2D::D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_CLOCKWISE;
 use windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE;
 use windows::Win32::Graphics::Direct2D::ID2D1Factory;
 use windows::Win32::Graphics::Direct2D::ID2D1HwndRenderTarget;
-use windows::Win32::Graphics::Direct2D::ID2D1LinearGradientBrush;
-use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
 use windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_STRETCH_NORMAL;
@@ -79,125 +74,13 @@ pub enum ButtonVisualState {
     Pressed,
 }
 
-/// Theme color palette shared across Settings and Welcome windows.
-pub struct SettingsPalette {
-    pub win_bg: D2D1_COLOR_F,
-    pub card_bg: D2D1_COLOR_F,
-    pub card_shadow: D2D1_COLOR_F,
-    pub card_border: D2D1_COLOR_F,
-    pub card_highlight: D2D1_COLOR_F,
-    pub divider: D2D1_COLOR_F,
-    pub group_divider: D2D1_COLOR_F,
-    pub text_primary: D2D1_COLOR_F,
-    pub text_secondary: D2D1_COLOR_F,
-    pub btn_top: D2D1_COLOR_F,
-    pub btn_bot: D2D1_COLOR_F,
-    pub btn_hover_top: D2D1_COLOR_F,
-    pub btn_hover_bot: D2D1_COLOR_F,
-    pub btn_press_top: D2D1_COLOR_F,
-    pub btn_press_bot: D2D1_COLOR_F,
-    pub btn_border: D2D1_COLOR_F,
-    pub keycap_top: D2D1_COLOR_F,
-    pub keycap_bot: D2D1_COLOR_F,
-    pub keycap_border: D2D1_COLOR_F,
-    pub keycap_shadow: D2D1_COLOR_F,
-    pub track_bg: D2D1_COLOR_F,
-    pub track_border: D2D1_COLOR_F,
-    pub pill_top: D2D1_COLOR_F,
-    pub pill_bot: D2D1_COLOR_F,
-    pub pill_border: D2D1_COLOR_F,
-    pub switch_off: D2D1_COLOR_F,
-    pub accent: D2D1_COLOR_F,
-    pub accent_top: D2D1_COLOR_F,
-    pub accent_bot: D2D1_COLOR_F,
-    pub amber: D2D1_COLOR_F,
-    pub white: D2D1_COLOR_F,
-}
+/// Windowed-page palette: the V2 token set for the current theme mode.
+pub use super::theme::UiTokens as SettingsPalette;
 
-impl SettingsPalette {
-    /// Returns the palette matching `mode`.
-    #[must_use]
-    pub const fn for_mode(mode: ThemeMode) -> Self {
-        match mode {
-            ThemeMode::Light => Self {
-                win_bg: rgba(244, 246, 250, 1.0),
-                card_bg: rgba(253, 254, 255, 1.0),
-                card_shadow: rgba(15, 23, 42, 0.05),
-                card_border: rgba(20, 24, 38, 0.085),
-                card_highlight: rgba(255, 255, 255, 0.96),
-                divider: rgba(20, 24, 38, 0.06),
-                group_divider: rgba(20, 24, 38, 0.095),
-                text_primary: rgba(24, 26, 32, 0.95),
-                text_secondary: rgba(102, 108, 122, 0.92),
-                btn_top: rgba(255, 255, 255, 1.0),
-                btn_bot: rgba(240, 242, 247, 1.0),
-                btn_hover_top: rgba(255, 255, 255, 1.0),
-                btn_hover_bot: rgba(232, 236, 244, 1.0),
-                btn_press_top: rgba(232, 235, 242, 1.0),
-                btn_press_bot: rgba(224, 228, 237, 1.0),
-                btn_border: rgba(20, 26, 40, 0.13),
-                keycap_top: rgba(255, 255, 255, 1.0),
-                keycap_bot: rgba(235, 238, 245, 1.0),
-                keycap_border: rgba(20, 26, 40, 0.16),
-                keycap_shadow: rgba(15, 23, 42, 0.12),
-                track_bg: rgba(228, 231, 238, 1.0),
-                track_border: rgba(20, 26, 40, 0.08),
-                pill_top: rgba(255, 255, 255, 1.0),
-                pill_bot: rgba(247, 248, 252, 1.0),
-                pill_border: rgba(20, 26, 40, 0.10),
-                switch_off: rgba(206, 211, 222, 1.0),
-                accent: rgba(0, 122, 255, 1.0),
-                accent_top: rgba(26, 138, 255, 1.0),
-                accent_bot: rgba(0, 102, 224, 1.0),
-                amber: rgba(245, 158, 11, 1.0),
-                white: rgba(255, 255, 255, 1.0),
-            },
-            ThemeMode::Dark => Self {
-                win_bg: rgba(30, 32, 38, 1.0),
-                card_bg: rgba(41, 43, 52, 1.0),
-                card_shadow: rgba(0, 0, 0, 0.26),
-                card_border: rgba(255, 255, 255, 0.095),
-                card_highlight: rgba(255, 255, 255, 0.085),
-                divider: rgba(255, 255, 255, 0.07),
-                group_divider: rgba(255, 255, 255, 0.115),
-                text_primary: rgba(244, 246, 250, 0.96),
-                text_secondary: rgba(162, 168, 182, 0.88),
-                btn_top: rgba(58, 61, 72, 1.0),
-                btn_bot: rgba(47, 50, 60, 1.0),
-                btn_hover_top: rgba(68, 72, 85, 1.0),
-                btn_hover_bot: rgba(55, 58, 70, 1.0),
-                btn_press_top: rgba(42, 44, 53, 1.0),
-                btn_press_bot: rgba(38, 40, 48, 1.0),
-                btn_border: rgba(255, 255, 255, 0.13),
-                keycap_top: rgba(66, 70, 82, 1.0),
-                keycap_bot: rgba(50, 53, 64, 1.0),
-                keycap_border: rgba(255, 255, 255, 0.16),
-                keycap_shadow: rgba(0, 0, 0, 0.36),
-                track_bg: rgba(26, 28, 34, 1.0),
-                track_border: rgba(255, 255, 255, 0.08),
-                pill_top: rgba(64, 68, 82, 1.0),
-                pill_bot: rgba(54, 57, 69, 1.0),
-                pill_border: rgba(255, 255, 255, 0.14),
-                switch_off: rgba(68, 72, 84, 1.0),
-                accent: rgba(10, 132, 255, 1.0),
-                accent_top: rgba(32, 146, 255, 1.0),
-                accent_bot: rgba(0, 112, 232, 1.0),
-                amber: rgba(251, 191, 36, 1.0),
-                white: rgba(255, 255, 255, 1.0),
-            },
-        }
-    }
-}
-
-/// Converts 0-255 sRGB bytes and alpha into `D2D1_COLOR_F`.
+/// Optical hairline stroke width in physical pixels (0.5pt at window DPI).
 #[must_use]
-pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F {
-        r: r as f32 / 255.0,
-        g: g as f32 / 255.0,
-        b: b as f32 / 255.0,
-        a,
-    }
+pub const fn hairline(s: f32) -> f32 {
+    0.5 * s
 }
 
 /// Applies Win11 rounded corners and subtle DWM drop shadow to a frameless popup HWND.
@@ -264,42 +147,6 @@ pub unsafe fn solid(
     }
 }
 
-/// Creates a two-stop vertical linear gradient brush on `rt`.
-pub unsafe fn vgrad(
-    rt: &ID2D1HwndRenderTarget,
-    top_y: f32,
-    bot_y: f32,
-    top_c: D2D1_COLOR_F,
-    bot_c: D2D1_COLOR_F,
-) -> Result<ID2D1LinearGradientBrush, String> {
-    let stops = [
-        D2D1_GRADIENT_STOP {
-            position: 0.0,
-            color: top_c,
-        },
-        D2D1_GRADIENT_STOP {
-            position: 1.0,
-            color: bot_c,
-        },
-    ];
-    // SAFETY: Called on a valid render target.
-    unsafe {
-        let stop_col = ID2D1RenderTarget::CreateGradientStopCollection(
-            rt,
-            &stops,
-            D2D1_GAMMA_2_2,
-            D2D1_EXTEND_MODE_CLAMP,
-        )
-        .map_err(|e| format!("{e}"))?;
-        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: Vector2 { X: 0.0, Y: top_y },
-            endPoint: Vector2 { X: 0.0, Y: bot_y },
-        };
-        rt.CreateLinearGradientBrush(&props, None, &stop_col)
-            .map_err(|e| format!("{e}"))
-    }
-}
-
 /// Draws text inside `rect`. Must be called within `BeginDraw` / `EndDraw`.
 pub unsafe fn draw_text(
     rt: &ID2D1HwndRenderTarget,
@@ -322,82 +169,102 @@ pub unsafe fn draw_text(
     }
 }
 
-/// Draws a micro-skeuomorphic rounded card with soft shadow, hairline border, and top highlight.
+/// Draws the two-level window shell: bg_deep chrome with the bg_base main
+/// pane floated inside an 8pt gutter at pane radius. The pane keeps a
+/// visible tonal step from the shell in both themes.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn draw_card_surface(
+pub unsafe fn draw_window_shell(
     rt: &ID2D1HwndRenderTarget,
-    rect: D2D_RECT_F,
-    radius: f32,
-    br_shadow: &ID2D1SolidColorBrush,
-    br_card: &ID2D1SolidColorBrush,
-    br_border: &ID2D1SolidColorBrush,
-    br_hi: &ID2D1SolidColorBrush,
+    client_w: f32,
+    client_h: f32,
+    p: &SettingsPalette,
     s: f32,
 ) {
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
-        let sh_rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: rect.left,
-                top: rect.top + 2.0 * s,
-                right: rect.right,
-                bottom: rect.bottom + 2.5 * s,
+        let deep = solid(rt, p.bg_deep.to_d2d()).expect("brush");
+        rt.FillRectangle(
+            &D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: client_w,
+                bottom: client_h,
             },
+            &deep,
+        );
+        let inset = 8.0 * s;
+        let pane_rect = D2D_RECT_F {
+            left: inset,
+            top: inset,
+            right: client_w - inset,
+            bottom: client_h - inset,
+        };
+        let radius = super::theme::RADIUS_PANE * s;
+        let pane_rr = D2D1_ROUNDED_RECT {
+            rect: pane_rect,
             radiusX: radius,
             radiusY: radius,
         };
-        rt.FillRoundedRectangle(&sh_rr, br_shadow);
+        let pane_br = solid(rt, p.bg_base.to_d2d()).expect("brush");
+        rt.FillRoundedRectangle(&pane_rr, &pane_br);
+        let ring_br = solid(rt, p.border_muted.to_d2d()).expect("brush");
+        rt.DrawRoundedRectangle(&pane_rr, &ring_br, hairline(s), None);
+    }
+}
 
+/// Draws a quiet grouped card (L0.5): layer_01 fill, 0.5px inset ring, and
+/// zero outward drop shadow so static cards never grow muddy halos.
+pub unsafe fn draw_quiet_card(
+    rt: &ID2D1HwndRenderTarget,
+    rect: D2D_RECT_F,
+    radius: f32,
+    p: &SettingsPalette,
+    s: f32,
+) {
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
+    unsafe {
         let card_rr = D2D1_ROUNDED_RECT {
             rect,
             radiusX: radius,
             radiusY: radius,
         };
-        rt.FillRoundedRectangle(&card_rr, br_card);
-        rt.DrawRoundedRectangle(&card_rr, br_border, 1.0, None);
-        rt.DrawLine(
-            Vector2 {
-                X: rect.left + radius,
-                Y: rect.top + 1.0,
-            },
-            Vector2 {
-                X: rect.right - radius,
-                Y: rect.top + 1.0,
-            },
-            br_hi,
-            1.0,
-            None,
-        );
+        let fill_br = solid(rt, p.layer_01.to_d2d()).expect("brush");
+        rt.FillRoundedRectangle(&card_rr, &fill_br);
+        let ring_br = solid(rt, p.border_muted.to_d2d()).expect("brush");
+        rt.DrawRoundedRectangle(&card_rr, &ring_br, hairline(s), None);
     }
 }
 
-/// Draws a horizontal row divider inside a settings card.
+/// Draws a 0.5pt hairline row divider inside a grouped card.
 pub unsafe fn draw_row_divider(
     rt: &ID2D1HwndRenderTarget,
     row: D2D_RECT_F,
     indent_left: f32,
-    br_div: &ID2D1SolidColorBrush,
+    indent_right: f32,
+    p: &SettingsPalette,
     s: f32,
 ) {
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
+        let br = solid(rt, p.border_base.to_d2d()).expect("brush");
         rt.DrawLine(
             Vector2 {
                 X: indent_left,
                 Y: row.bottom,
             },
             Vector2 {
-                X: row.right - 14.0 * s,
+                X: indent_right,
                 Y: row.bottom,
             },
-            br_div,
-            1.0,
+            &br,
+            hairline(s),
             None,
         );
     }
 }
 
-/// Draws a Windows-style top-right rounded minimize or close caption button.
+/// Draws a borderless Windows caption button: transparent at rest, quiet
+/// overlay wash on hover, and the system close red only for Close hover.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_win_caption_btn(
     rt: &ID2D1HwndRenderTarget,
@@ -412,42 +279,37 @@ pub unsafe fn draw_win_caption_btn(
     let cy = (rect.top + rect.bottom) * 0.5;
     let active = btn_state != ButtonVisualState::Normal;
     let pressed = btn_state == ButtonVisualState::Pressed;
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
         if active {
             let bg_c = if is_close {
-                if pressed {
-                    rgba(204, 36, 46, 0.96)
-                } else {
-                    rgba(232, 46, 56, 0.92)
-                }
+                p.close_hover
             } else if pressed {
-                p.btn_press_bot
+                p.ghost_pressed_fill
             } else {
-                p.track_bg
+                p.ghost_hover_fill
             };
-            if let Ok(bg_br) = solid(rt, bg_c) {
+            if let Ok(bg_br) = solid(rt, bg_c.to_d2d()) {
                 let rr = D2D1_ROUNDED_RECT {
                     rect,
-                    radiusX: 6.0 * s,
-                    radiusY: 6.0 * s,
+                    radiusX: super::theme::RADIUS_BUTTON * s,
+                    radiusY: super::theme::RADIUS_BUTTON * s,
                 };
                 rt.FillRoundedRectangle(&rr, &bg_br);
             }
         }
-
         let icon_c = if is_close && active {
-            p.white
+            p.primary_text
         } else if active {
-            p.text_primary
+            p.text_base
         } else {
-            p.text_secondary
+            p.text_muted
         };
-        let Ok(icon_br) = solid(rt, icon_c) else {
+        let Ok(icon_br) = solid(rt, icon_c.to_d2d()) else {
             return;
         };
         if is_close {
-            let d = 3.8 * s;
+            let d = 4.0 * s;
             rt.DrawLine(
                 Vector2 {
                     X: cx - d,
@@ -475,7 +337,7 @@ pub unsafe fn draw_win_caption_btn(
                 stroke,
             );
         } else {
-            let d = 4.2 * s;
+            let d = 4.5 * s;
             rt.DrawLine(
                 Vector2 { X: cx - d, Y: cy },
                 Vector2 { X: cx + d, Y: cy },
@@ -487,12 +349,14 @@ pub unsafe fn draw_win_caption_btn(
     }
 }
 
-/// Draws the rounded gradient Snniip App icon with a crisp viewfinder glyph.
+/// Draws the Snniip app tile: a neutral contrast fill with a crisp
+/// viewfinder glyph (no gradient, no saturated brand blue).
 pub unsafe fn draw_app_logo(
     rt: &ID2D1HwndRenderTarget,
     factory: &ID2D1Factory,
     stroke: &ID2D1StrokeStyle,
     rect: D2D_RECT_F,
+    p: &SettingsPalette,
     s: f32,
 ) -> Result<(), String> {
     let w = (rect.right - rect.left).max(1.0);
@@ -500,59 +364,48 @@ pub unsafe fn draw_app_logo(
     let pad = w * 0.245;
     let arm = w * 0.155;
     let sw = (w * 0.075).max(1.25 * s);
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
-        let grad = vgrad(
-            rt,
-            rect.top,
-            rect.bottom,
-            rgba(38, 152, 255, 1.0),
-            rgba(74, 86, 232, 1.0),
-        )?;
         let rr = D2D1_ROUNDED_RECT {
             rect,
             radiusX: corner,
             radiusY: corner,
         };
-        rt.FillRoundedRectangle(&rr, &grad);
-
-        let hi = solid(rt, rgba(255, 255, 255, 0.35))?;
-        rt.DrawRoundedRectangle(&rr, &hi, 0.85 * s, None);
-
-        let white = solid(rt, rgba(255, 255, 255, 0.96))?;
+        let tile_br = solid(rt, p.primary_fill.to_d2d())?;
+        rt.FillRoundedRectangle(&rr, &tile_br);
+        let ring_br = solid(rt, p.primary_ring.to_d2d())?;
+        rt.DrawRoundedRectangle(&rr, &ring_br, hairline(s), None);
+        let glyph_br = solid(rt, p.primary_text.to_d2d())?;
         let l = rect.left + pad;
         let t = rect.top + pad;
         let r = rect.right - pad;
         let b = rect.bottom - pad;
-
         let path = factory.CreatePathGeometry().map_err(|e| format!("{e}"))?;
         let sink = path.Open().map_err(|e| format!("{e}"))?;
         sink.BeginFigure(Vector2 { X: l, Y: t + arm }, D2D1_FIGURE_BEGIN_HOLLOW);
         sink.AddLine(Vector2 { X: l, Y: t });
         sink.AddLine(Vector2 { X: l + arm, Y: t });
         sink.EndFigure(D2D1_FIGURE_END_OPEN);
-
         sink.BeginFigure(Vector2 { X: r - arm, Y: t }, D2D1_FIGURE_BEGIN_HOLLOW);
         sink.AddLine(Vector2 { X: r, Y: t });
         sink.AddLine(Vector2 { X: r, Y: t + arm });
         sink.EndFigure(D2D1_FIGURE_END_OPEN);
-
         sink.BeginFigure(Vector2 { X: r, Y: b - arm }, D2D1_FIGURE_BEGIN_HOLLOW);
         sink.AddLine(Vector2 { X: r, Y: b });
         sink.AddLine(Vector2 { X: r - arm, Y: b });
         sink.EndFigure(D2D1_FIGURE_END_OPEN);
-
         sink.BeginFigure(Vector2 { X: l + arm, Y: b }, D2D1_FIGURE_BEGIN_HOLLOW);
         sink.AddLine(Vector2 { X: l, Y: b });
         sink.AddLine(Vector2 { X: l, Y: b - arm });
         sink.EndFigure(D2D1_FIGURE_END_OPEN);
         sink.Close().map_err(|e| format!("{e}"))?;
-        rt.DrawGeometry(&path, &white, sw, stroke);
+        rt.DrawGeometry(&path, &glyph_br, sw, stroke);
     }
     Ok(())
 }
 
-/// Draws a setting row's colored badge icon plus title & subtitle pair.
+/// Draws a setting row: a quiet monochrome line icon (never a colored
+/// badge) plus the title/subtitle pair on the 4pt spacing grid.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_row_meta(
     rt: &ID2D1HwndRenderTarget,
@@ -567,10 +420,11 @@ pub unsafe fn draw_row_meta(
     title: &str,
     subtitle: &str,
     text_right: f32,
+    p: &SettingsPalette,
     s: f32,
 ) -> Result<(), String> {
-    let icon_size = 26.0 * s;
-    let icon_left = row.left + 14.0 * s;
+    let icon_size = super::theme::SP_5 * s;
+    let icon_left = row.left + super::theme::SP_5 * s;
     let icon_top = (row.top + row.bottom - icon_size) * 0.5;
     let icon_rc = D2D_RECT_F {
         left: icon_left,
@@ -578,43 +432,20 @@ pub unsafe fn draw_row_meta(
         right: icon_left + icon_size,
         bottom: icon_top + icon_size,
     };
-
-    let (c_top, c_bot) = match kind {
-        BadgeKind::Hotkey => (rgba(36, 148, 255, 1.0), rgba(0, 102, 224, 1.0)),
-        BadgeKind::Folder => (rgba(255, 178, 36, 1.0), rgba(228, 126, 0, 1.0)),
-        BadgeKind::RoundedWindow => (rgba(155, 107, 255, 1.0), rgba(110, 60, 230, 1.0)),
-        BadgeKind::AutoArchive => (rgba(52, 199, 89, 1.0), rgba(28, 156, 62, 1.0)),
-        BadgeKind::Appearance => (rgba(94, 92, 230, 1.0), rgba(62, 60, 194, 1.0)),
-        BadgeKind::Language => (rgba(48, 176, 199, 1.0), rgba(16, 128, 166, 1.0)),
-        BadgeKind::AutoStart => (rgba(255, 94, 87, 1.0), rgba(217, 56, 50, 1.0)),
-    };
-
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
-        let grad = vgrad(rt, icon_rc.top, icon_rc.bottom, c_top, c_bot)?;
-        let rr = D2D1_ROUNDED_RECT {
-            rect: icon_rc,
-            radiusX: 7.0 * s,
-            radiusY: 7.0 * s,
-        };
-        rt.FillRoundedRectangle(&rr, &grad);
-        let hi = solid(rt, rgba(255, 255, 255, 0.30))?;
-        rt.DrawRoundedRectangle(&rr, &hi, 0.85 * s, None);
-
-        let glyph = solid(rt, rgba(255, 255, 255, 0.96))?;
+        let glyph = solid(rt, p.icon_muted.to_d2d())?;
         draw_badge_glyph(rt, factory, stroke, icon_rc, kind, &glyph, s)?;
-
-        let text_left = icon_rc.right + 11.0 * s;
-        let mid_y = (row.top + row.bottom) * 0.5;
+        let text_left = icon_rc.right + super::theme::SP_3 * s;
         draw_text(
             rt,
             fmt_title,
             br_title,
             D2D_RECT_F {
                 left: text_left,
-                top: row.top + 7.5 * s,
+                top: row.top + 7.0 * s,
                 right: text_right,
-                bottom: mid_y + 2.0 * s,
+                bottom: row.top + 27.0 * s,
             },
             title,
         );
@@ -624,9 +455,9 @@ pub unsafe fn draw_row_meta(
             br_sub,
             D2D_RECT_F {
                 left: text_left,
-                top: mid_y - 1.0 * s,
+                top: row.top + 27.0 * s,
                 right: text_right,
-                bottom: row.bottom - 7.5 * s,
+                bottom: row.bottom - 7.0 * s,
             },
             subtitle,
         );
@@ -906,7 +737,22 @@ unsafe fn draw_badge_glyph(
     Ok(())
 }
 
-/// Draws the Mac-style hotkey keycap recorder box.
+/// Width a hotkey field needs for the given shortcut label, so the field
+/// hugs its keycaps instead of leaving an empty void on the left.
+#[must_use]
+pub fn hotkey_box_width(label: &str, s: f32) -> f32 {
+    let parts: Vec<&str> = label.split('+').filter(|part| !part.is_empty()).collect();
+    let caps: f32 = parts
+        .iter()
+        .map(|part| ((part.chars().count() as f32) * 7.2 + 13.0).max(24.0))
+        .sum();
+    let gaps = parts.len().saturating_sub(1) as f32 * 5.0;
+    (caps + gaps + 16.0).clamp(96.0, 232.0) * s
+}
+
+/// Draws the hotkey recorder: a compact bordered field (sized by the caller
+/// to the shortcut width) holding tactile keycaps. Recording swaps the
+/// ring for the single blue focus token.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_hotkey_box(
     rt: &ID2D1HwndRenderTarget,
@@ -917,67 +763,46 @@ pub unsafe fn draw_hotkey_box(
     hovered: bool,
     language: Language,
     p: &SettingsPalette,
-    br_accent: &ID2D1SolidColorBrush,
-    br_text: &ID2D1SolidColorBrush,
-    br_sub: &ID2D1SolidColorBrush,
     s: f32,
 ) -> Result<(), String> {
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
-        let track_br = solid(rt, p.track_bg)?;
-        let border_br = solid(
-            rt,
-            if hovered && !recording {
-                p.btn_border
-            } else {
-                p.track_border
-            },
-        )?;
+        let radius = super::theme::RADIUS_BUTTON * s;
         let rr = D2D1_ROUNDED_RECT {
             rect,
-            radiusX: 8.5 * s,
-            radiusY: 8.5 * s,
+            radiusX: radius,
+            radiusY: radius,
         };
-        rt.FillRoundedRectangle(&rr, &track_br);
+        let fill_br = solid(rt, p.layer_02.to_d2d())?;
+        rt.FillRoundedRectangle(&rr, &fill_br);
+        let ring_c = if recording {
+            p.border_focus
+        } else if hovered {
+            p.border_strong
+        } else {
+            p.border_base
+        };
+        let ring_br = solid(rt, ring_c.to_d2d())?;
+        let ring_w = if recording { 1.25 * s } else { hairline(s) };
+        rt.DrawRoundedRectangle(&rr, &ring_br, ring_w, None);
 
         if recording {
-            let glow_br = solid(
-                rt,
-                D2D1_COLOR_F {
-                    r: p.accent.r,
-                    g: p.accent.g,
-                    b: p.accent.b,
-                    a: 0.24,
-                },
-            )?;
-            let outer = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: rect.left - 2.0 * s,
-                    top: rect.top - 2.0 * s,
-                    right: rect.right + 2.0 * s,
-                    bottom: rect.bottom + 2.0 * s,
-                },
-                radiusX: 10.5 * s,
-                radiusY: 10.5 * s,
-            };
-            rt.DrawRoundedRectangle(&outer, &glow_br, 2.5 * s, None);
-            rt.DrawRoundedRectangle(&rr, br_accent, 1.5 * s, None);
+            let hint_br = solid(rt, p.text_muted.to_d2d())?;
             draw_text(
                 rt,
                 fmt_keycap,
-                br_accent,
+                &hint_br,
                 rect,
                 pick(language, "请按下组合键...", "Press shortcut..."),
             );
             return Ok(());
         }
 
-        rt.DrawRoundedRectangle(&rr, &border_br, 1.0, None);
         let parts: Vec<&str> = hotkey_label
             .split('+')
             .filter(|part| !part.is_empty())
             .collect();
-        let cap_h = 21.0 * s;
+        let cap_h = 22.0 * s;
         let cap_y = (rect.top + rect.bottom - cap_h) * 0.5;
         let gap = 5.0 * s;
         let widths: Vec<f32> = parts
@@ -986,13 +811,12 @@ pub unsafe fn draw_hotkey_box(
             .collect();
         let total_w: f32 =
             widths.iter().sum::<f32>() + (parts.len().saturating_sub(1) as f32) * gap;
-        let mut cur_x = (rect.right - 7.0 * s - total_w).max(rect.left + 6.0 * s);
-
-        let cap_grad = vgrad(rt, rect.top, rect.bottom, p.keycap_top, p.keycap_bot)?;
-        let cap_bd = solid(rt, p.keycap_border)?;
-        let cap_sh = solid(rt, p.keycap_shadow)?;
-        let cap_hi = solid(rt, p.card_highlight)?;
-
+        let mut cur_x = (rect.right - 6.0 * s - total_w).max(rect.left + 6.0 * s);
+        let cap_fill = solid(rt, p.keycap_fill.to_d2d())?;
+        let cap_ring = solid(rt, p.keycap_ring.to_d2d())?;
+        let cap_shadow = solid(rt, p.border_strong.to_d2d())?;
+        let cap_text = solid(rt, p.text_base.to_d2d())?;
+        let cap_radius = 5.0 * s;
         for (part, w) in parts.iter().zip(widths.iter()) {
             let cap_rc = D2D_RECT_F {
                 left: cur_x,
@@ -1005,40 +829,28 @@ pub unsafe fn draw_hotkey_box(
                     left: cap_rc.left,
                     top: cap_rc.top + 1.5 * s,
                     right: cap_rc.right,
-                    bottom: cap_rc.bottom + 1.5 * s,
+                    bottom: cap_rc.bottom + 1.0 * s,
                 },
-                radiusX: 5.2 * s,
-                radiusY: 5.2 * s,
+                radiusX: cap_radius,
+                radiusY: cap_radius,
             };
-            rt.FillRoundedRectangle(&sh_rr, &cap_sh);
+            rt.FillRoundedRectangle(&sh_rr, &cap_shadow);
             let cap_rr = D2D1_ROUNDED_RECT {
                 rect: cap_rc,
-                radiusX: 5.2 * s,
-                radiusY: 5.2 * s,
+                radiusX: cap_radius,
+                radiusY: cap_radius,
             };
-            rt.FillRoundedRectangle(&cap_rr, &cap_grad);
-            rt.DrawRoundedRectangle(&cap_rr, &cap_bd, 1.0, None);
-            rt.DrawLine(
-                Vector2 {
-                    X: cap_rc.left + 4.0 * s,
-                    Y: cap_rc.top + 1.0,
-                },
-                Vector2 {
-                    X: cap_rc.right - 4.0 * s,
-                    Y: cap_rc.top + 1.0,
-                },
-                &cap_hi,
-                1.0,
-                None,
-            );
-            draw_text(rt, fmt_keycap, br_text, cap_rc, part);
+            rt.FillRoundedRectangle(&cap_rr, &cap_fill);
+            rt.DrawRoundedRectangle(&cap_rr, &cap_ring, hairline(s), None);
+            draw_text(rt, fmt_keycap, &cap_text, cap_rc, part);
             cur_x += *w + gap;
         }
         if parts.is_empty() {
+            let sub_br = solid(rt, p.text_muted.to_d2d())?;
             draw_text(
                 rt,
                 fmt_keycap,
-                br_sub,
+                &sub_br,
                 rect,
                 pick(language, "未设置", "Not Set"),
             );
@@ -1047,122 +859,143 @@ pub unsafe fn draw_hotkey_box(
     Ok(())
 }
 
-/// Draws a micro-skeuomorphic pill/rounded button.
+/// Button weight. At most one Primary per screen; DestructiveGhost stays
+/// quiet at rest and only turns danger-tinted on hover.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ButtonKind {
+    Primary,
+    Neutral,
+    Ghost,
+    DestructiveGhost,
+}
+
+/// Draws a button at the given weight. Primary is the neutral contrast fill
+/// in both themes (ink in Light, elevated graphite in Dark), never blue.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn draw_skeuo_button(
+pub unsafe fn draw_button(
     rt: &ID2D1HwndRenderTarget,
     fmt_btn: &IDWriteTextFormat,
     rect: D2D_RECT_F,
     label: &str,
     btn_state: ButtonVisualState,
-    primary: bool,
+    kind: ButtonKind,
     p: &SettingsPalette,
-    fg_br: &ID2D1SolidColorBrush,
     s: f32,
 ) -> Result<(), String> {
     let is_pressed = btn_state == ButtonVisualState::Pressed;
     let is_hovered = btn_state == ButtonVisualState::Hovered;
-    let radius = 8.0 * s;
-
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    let radius = super::theme::RADIUS_BUTTON * s;
+    let rr = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: radius,
+        radiusY: radius,
+    };
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
-        let (top_c, bot_c, border_c, shadow_c) = if primary {
-            if is_pressed {
-                (
-                    p.accent_bot,
-                    p.accent_bot,
-                    p.accent_bot,
-                    rgba(0, 102, 224, 0.20),
-                )
-            } else if is_hovered {
-                (
-                    rgba(
-                        ((p.accent_top.r * 255.0).min(245.0) + 10.0) as u8,
-                        ((p.accent_top.g * 255.0).min(245.0) + 10.0) as u8,
-                        255,
-                        1.0,
-                    ),
-                    p.accent_bot,
-                    p.accent_bot,
-                    rgba(0, 112, 235, 0.30),
-                )
-            } else {
-                (
-                    p.accent_top,
-                    p.accent_bot,
-                    p.accent_bot,
-                    rgba(0, 112, 235, 0.24),
-                )
-            }
-        } else if is_pressed {
-            (
-                p.btn_press_top,
-                p.btn_press_bot,
-                p.btn_border,
-                rgba(0, 0, 0, 0.04),
-            )
-        } else if is_hovered {
-            (
-                p.btn_hover_top,
-                p.btn_hover_bot,
-                p.btn_border,
-                p.card_shadow,
-            )
-        } else {
-            (p.btn_top, p.btn_bot, p.btn_border, p.card_shadow)
+        let (fill_c, ring_c, text_c, raised) = match kind {
+            ButtonKind::Primary => (
+                if is_pressed {
+                    p.primary_fill_pressed
+                } else if is_hovered {
+                    p.primary_fill_hover
+                } else {
+                    p.primary_fill
+                },
+                p.primary_ring,
+                p.primary_text,
+                true,
+            ),
+            ButtonKind::Neutral => (
+                if is_pressed {
+                    p.neutral_fill_pressed
+                } else if is_hovered {
+                    p.neutral_fill_hover
+                } else {
+                    p.neutral_fill
+                },
+                p.neutral_ring,
+                p.text_base,
+                true,
+            ),
+            ButtonKind::Ghost => (
+                if is_pressed {
+                    p.ghost_pressed_fill
+                } else if is_hovered {
+                    p.ghost_hover_fill
+                } else {
+                    p.bg_base
+                },
+                p.border_muted,
+                if is_hovered || is_pressed {
+                    p.text_base
+                } else {
+                    p.text_muted
+                },
+                false,
+            ),
+            ButtonKind::DestructiveGhost => (
+                if is_hovered || is_pressed {
+                    p.danger_hover_bg
+                } else {
+                    p.bg_base
+                },
+                p.border_muted,
+                if is_hovered || is_pressed {
+                    p.danger_fg
+                } else {
+                    p.text_muted
+                },
+                false,
+            ),
         };
-
-        if !is_pressed {
-            let sh_br = solid(rt, shadow_c)?;
+        let ghost = matches!(kind, ButtonKind::Ghost | ButtonKind::DestructiveGhost);
+        let rest_ghost = ghost && !is_hovered && !is_pressed;
+        if raised && !is_pressed {
+            let sh_br = solid(rt, p.shadow_l1.to_d2d())?;
             let sh_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: rect.left,
-                    top: rect.top + 1.5 * s,
+                    top: rect.top + 1.0 * s,
                     right: rect.right,
-                    bottom: rect.bottom + 1.5 * s,
+                    bottom: rect.bottom + 1.0 * s,
                 },
                 radiusX: radius,
                 radiusY: radius,
             };
             rt.FillRoundedRectangle(&sh_rr, &sh_br);
         }
-
-        let fill = vgrad(rt, rect.top, rect.bottom, top_c, bot_c)?;
-        let bd = solid(rt, border_c)?;
-        let rr = D2D1_ROUNDED_RECT {
-            rect,
-            radiusX: radius,
-            radiusY: radius,
-        };
-        rt.FillRoundedRectangle(&rr, &fill);
-        rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
-
-        let hi = solid(
-            rt,
-            if primary {
-                rgba(255, 255, 255, 0.28)
-            } else {
-                p.card_highlight
-            },
-        )?;
-        rt.DrawLine(
-            Vector2 {
-                X: rect.left + radius * 0.7,
-                Y: rect.top + 1.0,
-            },
-            Vector2 {
-                X: rect.right - radius * 0.7,
-                Y: rect.top + 1.0,
-            },
-            &hi,
-            1.0,
-            None,
-        );
-        draw_text(rt, fmt_btn, fg_br, rect, label);
+        if !rest_ghost {
+            let fill_br = solid(rt, fill_c.to_d2d())?;
+            rt.FillRoundedRectangle(&rr, &fill_br);
+        }
+        if kind == ButtonKind::Primary || kind == ButtonKind::Neutral {
+            let ring_br = solid(rt, ring_c.to_d2d())?;
+            rt.DrawRoundedRectangle(&rr, &ring_br, hairline(s), None);
+        }
+        if kind == ButtonKind::Primary {
+            let catch_br = solid(rt, p.primary_catchlight.to_d2d())?;
+            rt.DrawLine(
+                Vector2 {
+                    X: rect.left + radius * 0.7,
+                    Y: rect.top + hairline(s),
+                },
+                Vector2 {
+                    X: rect.right - radius * 0.7,
+                    Y: rect.top + hairline(s),
+                },
+                &catch_br,
+                hairline(s),
+                None,
+            );
+        }
+        let fg_br = solid(rt, text_c.to_d2d())?;
+        draw_text(rt, fmt_btn, &fg_br, rect, label);
     }
     Ok(())
 }
 
+/// Draws the segmented track and sliding pill: recessed track fill, an
+/// elevated active pill, and borderless inactive halves.
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_segmented_shell(
     rt: &ID2D1HwndRenderTarget,
@@ -1171,8 +1004,6 @@ unsafe fn draw_segmented_shell(
     right_rc: D2D_RECT_F,
     spring_t: f32,
     p: &SettingsPalette,
-    br_track: &ID2D1SolidColorBrush,
-    br_track_bd: &ID2D1SolidColorBrush,
     s: f32,
 ) -> Result<(), String> {
     let t = spring_t.clamp(0.0, 1.0);
@@ -1184,44 +1015,43 @@ unsafe fn draw_segmented_shell(
         right: pill_x + pill_w,
         bottom: left_rc.bottom,
     };
-
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
         let track_rr = D2D1_ROUNDED_RECT {
             rect: track,
-            radiusX: 8.5 * s,
-            radiusY: 8.5 * s,
+            radiusX: 8.0 * s,
+            radiusY: 8.0 * s,
         };
-        rt.FillRoundedRectangle(&track_rr, br_track);
-        rt.DrawRoundedRectangle(&track_rr, br_track_bd, 1.0, None);
-
-        let sh_br = solid(rt, p.card_shadow)?;
+        let track_br = solid(rt, p.segment_track_fill.to_d2d())?;
+        rt.FillRoundedRectangle(&track_rr, &track_br);
+        let track_ring = solid(rt, p.border_muted.to_d2d())?;
+        rt.DrawRoundedRectangle(&track_rr, &track_ring, hairline(s), None);
+        let sh_br = solid(rt, p.shadow_l1.to_d2d())?;
         let sh_rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: pill_rc.left,
-                top: pill_rc.top + 1.2 * s,
+                top: pill_rc.top + 1.0 * s,
                 right: pill_rc.right,
-                bottom: pill_rc.bottom + 1.2 * s,
+                bottom: pill_rc.bottom + 1.0 * s,
             },
-            radiusX: 6.5 * s,
-            radiusY: 6.5 * s,
+            radiusX: 6.0 * s,
+            radiusY: 6.0 * s,
         };
         rt.FillRoundedRectangle(&sh_rr, &sh_br);
-
-        let pill_fill = vgrad(rt, pill_rc.top, pill_rc.bottom, p.pill_top, p.pill_bot)?;
-        let pill_bd = solid(rt, p.pill_border)?;
         let pill_rr = D2D1_ROUNDED_RECT {
             rect: pill_rc,
-            radiusX: 6.5 * s,
-            radiusY: 6.5 * s,
+            radiusX: 6.0 * s,
+            radiusY: 6.0 * s,
         };
-        rt.FillRoundedRectangle(&pill_rr, &pill_fill);
-        rt.DrawRoundedRectangle(&pill_rr, &pill_bd, 1.0, None);
+        let pill_br = solid(rt, p.segment_pill_fill.to_d2d())?;
+        rt.FillRoundedRectangle(&pill_rr, &pill_br);
+        let pill_ring = solid(rt, p.segment_pill_ring.to_d2d())?;
+        rt.DrawRoundedRectangle(&pill_rr, &pill_ring, hairline(s), None);
     }
     Ok(())
 }
 
-/// Draws an animated Mac segmented theme switcher (`浅色陶瓷`/`深色玻璃` or `Light`/`Dark`).
+/// Draws an animated segmented theme switcher (Light / Dark).
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_segmented_theme(
     rt: &ID2D1HwndRenderTarget,
@@ -1235,30 +1065,24 @@ pub unsafe fn draw_segmented_theme(
     language: Language,
     spring_t: f32,
     p: &SettingsPalette,
-    br_track: &ID2D1SolidColorBrush,
-    br_track_bd: &ID2D1SolidColorBrush,
-    br_text: &ID2D1SolidColorBrush,
-    br_sub: &ID2D1SolidColorBrush,
     s: f32,
 ) -> Result<(), String> {
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
-        draw_segmented_shell(
-            rt,
-            track,
-            light_rc,
-            dark_rc,
-            spring_t,
-            p,
-            br_track,
-            br_track_bd,
-            s,
-        )?;
-
+        draw_segmented_shell(rt, track, light_rc, dark_rc, spring_t, p, s)?;
         let light_active = active_theme == ThemeMode::Light;
-        let light_br = if light_active { br_text } else { br_sub };
-        let dark_br = if !light_active { br_text } else { br_sub };
-
+        let active_br = solid(rt, p.text_base.to_d2d())?;
+        let inactive_br = solid(rt, p.text_muted.to_d2d())?;
+        let light_br = if light_active {
+            &active_br
+        } else {
+            &inactive_br
+        };
+        let dark_br = if light_active {
+            &inactive_br
+        } else {
+            &active_br
+        };
         let sun_cx = light_rc.left + 15.0 * s;
         let sun_cy = (light_rc.top + light_rc.bottom) * 0.5;
         draw_sun_icon(rt, stroke, sun_cx, sun_cy, 4.0 * s, light_br);
@@ -1272,9 +1096,8 @@ pub unsafe fn draw_segmented_theme(
                 right: light_rc.right - 3.0 * s,
                 bottom: light_rc.bottom,
             },
-            pick(language, "浅色陶瓷", "Light"),
+            pick(language, "浅色", "Light"),
         );
-
         let moon_cx = dark_rc.left + 14.0 * s;
         let moon_cy = (dark_rc.top + dark_rc.bottom) * 0.5;
         draw_moon_icon(rt, factory, stroke, moon_cx, moon_cy, 4.0 * s, dark_br)?;
@@ -1288,13 +1111,13 @@ pub unsafe fn draw_segmented_theme(
                 right: dark_rc.right - 3.0 * s,
                 bottom: dark_rc.bottom,
             },
-            pick(language, "深色玻璃", "Dark"),
+            pick(language, "深色", "Dark"),
         );
     }
     Ok(())
 }
 
-/// Draws an animated Mac segmented language switcher (`简体中文` / `English`).
+/// Draws an animated segmented language switcher (Simplified Chinese / English).
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_segmented_language(
     rt: &ID2D1HwndRenderTarget,
@@ -1305,47 +1128,31 @@ pub unsafe fn draw_segmented_language(
     active_language: Language,
     spring_t: f32,
     p: &SettingsPalette,
-    br_track: &ID2D1SolidColorBrush,
-    br_track_bd: &ID2D1SolidColorBrush,
-    br_text: &ID2D1SolidColorBrush,
-    br_sub: &ID2D1SolidColorBrush,
     s: f32,
 ) -> Result<(), String> {
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
-        draw_segmented_shell(
-            rt,
-            track,
-            zh_rc,
-            en_rc,
-            spring_t,
-            p,
-            br_track,
-            br_track_bd,
-            s,
-        )?;
-
+        draw_segmented_shell(rt, track, zh_rc, en_rc, spring_t, p, s)?;
         let zh_active = active_language == Language::Zh;
-        let zh_br = if zh_active { br_text } else { br_sub };
-        let en_br = if !zh_active { br_text } else { br_sub };
-
+        let active_br = solid(rt, p.text_base.to_d2d())?;
+        let inactive_br = solid(rt, p.text_muted.to_d2d())?;
+        let zh_br = if zh_active { &active_br } else { &inactive_br };
+        let en_br = if zh_active { &inactive_br } else { &active_br };
         draw_text(rt, fmt_seg, zh_br, zh_rc, "简体中文");
         draw_text(rt, fmt_seg, en_br, en_rc, "English");
     }
     Ok(())
 }
 
-/// Draws an animated Mac toggle switch.
-#[allow(clippy::too_many_arguments)]
+/// Draws an animated toggle switch with tactile depth: recessed track,
+/// neutral contrast on-fill (never saturated blue), and a shadowed thumb
+/// that cross-fades its ink between the off and on states.
 pub unsafe fn draw_mac_switch(
     rt: &ID2D1HwndRenderTarget,
     rect: D2D_RECT_F,
     t: f32,
-    accent: &ID2D1SolidColorBrush,
-    off_bg: &ID2D1SolidColorBrush,
-    shadow: &ID2D1SolidColorBrush,
-    knob: &ID2D1SolidColorBrush,
     hovered: bool,
+    p: &SettingsPalette,
     s: f32,
 ) {
     let t = t.clamp(0.0, 1.0);
@@ -1356,21 +1163,27 @@ pub unsafe fn draw_mac_switch(
         radiusX: r,
         radiusY: r,
     };
-    // SAFETY: Called within active `BeginDraw` / `EndDraw`.
+    // SAFETY: Called within active BeginDraw / EndDraw on a valid render target.
     unsafe {
-        rt.FillRoundedRectangle(&rr, off_bg);
+        let off_br = solid(rt, p.switch_off_fill.to_d2d()).expect("brush");
+        rt.FillRoundedRectangle(&rr, &off_br);
         if t > 0.01 {
-            accent.SetOpacity(t);
-            rt.FillRoundedRectangle(&rr, accent);
-            accent.SetOpacity(1.0);
+            let on_br = solid(rt, p.switch_on_fill.to_d2d()).expect("brush");
+            on_br.SetOpacity(t);
+            rt.FillRoundedRectangle(&rr, &on_br);
+            on_br.SetOpacity(1.0);
         }
-        if hovered && let Ok(hov) = solid(rt, rgba(255, 255, 255, 0.25)) {
-            rt.DrawRoundedRectangle(&rr, &hov, 1.2 * s, None);
-        }
-
-        let knob_r = r - 2.2 * s;
+        let rim_c = if hovered {
+            p.border_strong
+        } else {
+            p.border_muted
+        };
+        let rim_br = solid(rt, rim_c.to_d2d()).expect("brush");
+        rt.DrawRoundedRectangle(&rr, &rim_br, hairline(s), None);
+        let knob_r = r - 2.0 * s;
         let cx = (rect.left + r) + (rect.right - rect.left - h) * t;
         let cy = (rect.top + rect.bottom) * 0.5;
+        let sh_br = solid(rt, p.shadow_thumb.to_d2d()).expect("brush");
         let sh = D2D1_ELLIPSE {
             point: Vector2 {
                 X: cx,
@@ -1379,13 +1192,20 @@ pub unsafe fn draw_mac_switch(
             radiusX: knob_r,
             radiusY: knob_r,
         };
-        rt.FillEllipse(&sh, shadow);
+        rt.FillEllipse(&sh, &sh_br);
+        let thumb_off = solid(rt, p.switch_thumb_off.to_d2d()).expect("brush");
         let e = D2D1_ELLIPSE {
             point: Vector2 { X: cx, Y: cy },
             radiusX: knob_r,
             radiusY: knob_r,
         };
-        rt.FillEllipse(&e, knob);
+        rt.FillEllipse(&e, &thumb_off);
+        if t > 0.01 {
+            let thumb_on = solid(rt, p.switch_thumb_on.to_d2d()).expect("brush");
+            thumb_on.SetOpacity(t);
+            rt.FillEllipse(&e, &thumb_on);
+            thumb_on.SetOpacity(1.0);
+        }
     }
 }
 

@@ -701,43 +701,46 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
     let card_cy = (card_t + card_b) * 0.5;
     let card_hw = (card_r - card_l) * 0.5;
     let card_hh = (card_b - card_t) * 0.5;
-    let radius = 9.5 * s;
+    let radius = 10.0 * s;
 
     let (
         card_rgb,
         border_rgb,
         border_a,
-        hi_rgb,
-        hi_a,
         div_rgb,
         text_rgb,
         sub_rgb,
-        accent_rgb,
+        hover_rgb,
+        hover_a,
+        danger_bg_rgb,
+        danger_fg_rgb,
         shadow_max_a,
     ) = match state.theme {
         ThemeMode::Light => (
-            (252.0_f32, 253.0_f32, 255.0_f32),
-            (20.0_f32, 24.0_f32, 38.0_f32),
-            0.13_f32,
             (255.0_f32, 255.0_f32, 255.0_f32),
-            0.92_f32,
-            (20.0_f32, 24.0_f32, 38.0_f32, 0.08_f32),
-            (24_u8, 26_u8, 32_u8),
-            (110_u8, 116_u8, 130_u8),
-            (0_u8, 122_u8, 255_u8),
-            0.22_f32,
+            (0.0_f32, 0.0_f32, 0.0_f32),
+            0.10_f32,
+            (0.0_f32, 0.0_f32, 0.0_f32, 0.08_f32),
+            (22_u8, 22_u8, 22_u8),
+            (92_u8, 92_u8, 92_u8),
+            (0.0_f32, 0.0_f32, 0.0_f32),
+            0.05_f32,
+            (252.0_f32, 235.0_f32, 235.0_f32),
+            (184_u8, 45_u8, 53_u8),
+            0.18_f32,
         ),
         ThemeMode::Dark => (
-            (38.0_f32, 40.0_f32, 48.0_f32),
+            (36.0_f32, 36.0_f32, 36.0_f32),
             (255.0_f32, 255.0_f32, 255.0_f32),
-            0.13_f32,
-            (255.0_f32, 255.0_f32, 255.0_f32),
-            0.12_f32,
+            0.10_f32,
             (255.0_f32, 255.0_f32, 255.0_f32, 0.09_f32),
-            (244_u8, 246_u8, 250_u8),
-            (154_u8, 160_u8, 174_u8),
-            (10_u8, 132_u8, 255_u8),
-            0.44_f32,
+            (242_u8, 242_u8, 242_u8),
+            (174_u8, 174_u8, 174_u8),
+            (255.0_f32, 255.0_f32, 255.0_f32),
+            0.08_f32,
+            (70.0_f32, 21.0_f32, 22.0_f32),
+            (241_u8, 116_u8, 113_u8),
+            0.40_f32,
         ),
     };
 
@@ -778,10 +781,6 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
                     cr = lerp(cr, border_rgb.0, border_a);
                     cg = lerp(cg, border_rgb.1, border_a);
                     cb = lerp(cb, border_rgb.2, border_a);
-                } else if py - card_t <= 2.0 && dist > -2.2 {
-                    cr = lerp(cr, hi_rgb.0, hi_a);
-                    cg = lerp(cg, hi_rgb.1, hi_a);
-                    cb = lerp(cb, hi_rgb.2, hi_a);
                 }
 
                 out_r = cr * card_cov + out_r * (1.0 - card_cov);
@@ -832,16 +831,12 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
         let hl_hh = (hl_b - hl_t) * 0.5;
         let hl_rad = 6.0 * s;
 
-        let (top_c, bot_c) = if item.destructive {
-            (
-                (242.0_f32, 74.0_f32, 70.0_f32),
-                (218.0_f32, 46.0_f32, 42.0_f32),
-            )
+        // Neutral hover wash for normal items; destructive items tint to
+        // the danger surface only while hovered (quiet at rest).
+        let (fill_rgb, fill_a) = if item.destructive {
+            (danger_bg_rgb, 1.0_f32)
         } else {
-            (
-                (28.0_f32, 138.0_f32, 255.0_f32),
-                (0.0_f32, 108.0_f32, 228.0_f32),
-            )
+            (hover_rgb, hover_a)
         };
 
         let y0 = (hl_t.floor() as isize).max(0) as usize;
@@ -850,21 +845,15 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
         let x1 = (hl_r.ceil() as usize + 1).min(w);
         for y in y0..y1 {
             let py = y as f32 + 0.5;
-            let grad_t = ((py - hl_t) / (hl_b - hl_t).max(1.0)).clamp(0.0, 1.0);
-            let mut pr = lerp(top_c.0, bot_c.0, grad_t);
-            let mut pg = lerp(top_c.1, bot_c.1, grad_t);
-            let mut pb = lerp(top_c.2, bot_c.2, grad_t);
-            if py - hl_t <= 1.1 {
-                pr = (pr + 26.0).min(255.0);
-                pg = (pg + 26.0).min(255.0);
-                pb = (pb + 26.0).min(255.0);
-            }
+            let pr = fill_rgb.0;
+            let pg = fill_rgb.1;
+            let pb = fill_rgb.2;
             for x in x0..x1 {
                 let px = x as f32 + 0.5;
                 let d = rounded_box_sdf(px - hl_cx, py - hl_cy, hl_hw, hl_hh, hl_rad);
                 let cov = (0.5 - d).clamp(0.0, 1.0);
                 if cov > 0.0 {
-                    blend_pixel(&mut pixels, w, x, y, pr, pg, pb, cov);
+                    blend_pixel(&mut pixels, w, x, y, pr, pg, pb, cov * fill_a);
                 }
             }
         }
@@ -873,10 +862,12 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
     // 4. Crisp SDF vector icons + auto-start checkmark.
     for (idx, item) in state.items.iter().enumerate() {
         let is_hov = state.hovered == Some(idx);
-        let icon_rgb = if is_hov {
-            (255.0_f32, 255.0_f32, 255.0_f32)
-        } else if item.destructive {
-            (226.0_f32, 62.0_f32, 58.0_f32)
+        let icon_rgb = if item.destructive && is_hov {
+            (
+                f32::from(danger_fg_rgb.0),
+                f32::from(danger_fg_rgb.1),
+                f32::from(danger_fg_rgb.2),
+            )
         } else {
             (
                 f32::from(text_rgb.0),
@@ -884,20 +875,18 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
                 f32::from(text_rgb.2),
             )
         };
+
         let icx = card_l + 19.0 * s;
         let icy = (item.top_px as f32 + item.bot_px as f32) * 0.5;
         draw_menu_icon(&mut pixels, w, h, icx, icy, s, item.icon, icon_rgb);
 
         if item.checked {
-            let chk_rgb = if is_hov {
-                (255.0_f32, 255.0_f32, 255.0_f32)
-            } else {
-                (
-                    f32::from(accent_rgb.0),
-                    f32::from(accent_rgb.1),
-                    f32::from(accent_rgb.2),
-                )
-            };
+            let chk_rgb = (
+                f32::from(text_rgb.0),
+                f32::from(text_rgb.1),
+                f32::from(text_rgb.2),
+            );
+
             let cx = card_r - 15.0 * s;
             let cy = icy;
             draw_sdf_line(
@@ -992,10 +981,12 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
 
         for (idx, item) in state.items.iter().enumerate() {
             let is_hov = state.hovered == Some(idx);
-            let fg_color = if is_hov {
-                COLORREF(0x00FF_FFFF)
-            } else if item.destructive {
-                COLORREF((58_u32 << 16) | (62_u32 << 8) | 226_u32)
+            let fg_color = if item.destructive && is_hov {
+                COLORREF(
+                    (u32::from(danger_fg_rgb.2) << 16)
+                        | (u32::from(danger_fg_rgb.1) << 8)
+                        | u32::from(danger_fg_rgb.0),
+                )
             } else {
                 COLORREF(
                     (u32::from(text_rgb.2) << 16)
@@ -1003,6 +994,7 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
                         | u32::from(text_rgb.0),
                 )
             };
+
             let _ = SelectObject(mem_dc, font_main.into());
             let _ = SetTextColor(mem_dc, fg_color);
             let mut label_w: Vec<u16> = item.label.encode_utf16().collect();
@@ -1020,15 +1012,12 @@ fn render_menu_bitmap(state: &TrayMenuState) -> Result<Vec<u8>, String> {
             );
 
             if !item.shortcut.is_empty() {
-                let sc_color = if is_hov {
-                    COLORREF(0x00F0_F4FF)
-                } else {
-                    COLORREF(
-                        (u32::from(sub_rgb.2) << 16)
-                            | (u32::from(sub_rgb.1) << 8)
-                            | u32::from(sub_rgb.0),
-                    )
-                };
+                let sc_color = COLORREF(
+                    (u32::from(sub_rgb.2) << 16)
+                        | (u32::from(sub_rgb.1) << 8)
+                        | u32::from(sub_rgb.0),
+                );
+
                 let _ = SelectObject(mem_dc, font_sub.into());
                 let _ = SetTextColor(mem_dc, sc_color);
                 let mut sc_w: Vec<u16> = item.shortcut.encode_utf16().collect();

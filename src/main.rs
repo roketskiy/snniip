@@ -23,6 +23,8 @@ use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows::Win32::System::Com::CoInitializeEx;
 use windows::Win32::System::Com::CoUninitialize;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::AttachThreadInput;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_BACK;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RIGHT;
@@ -35,16 +37,22 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW;
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+use windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST;
+use windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST;
 use windows::Win32::UI::WindowsAndMessaging::MSG;
 use windows::Win32::UI::WindowsAndMessaging::PM_REMOVE;
 use windows::Win32::UI::WindowsAndMessaging::PeekMessageW;
 use windows::Win32::UI::WindowsAndMessaging::RegisterClassExW;
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
+use windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE;
 use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
 use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
+use windows::Win32::UI::WindowsAndMessaging::SetWindowPos;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync;
 use windows::Win32::UI::WindowsAndMessaging::TranslateMessage;
@@ -445,12 +453,19 @@ fn run_e2e_verify(out_dir: &Path) -> Result<(), String> {
     hk_guard.unregister();
 
     // 5. Real Win32 interactive E2E tests (Overlay all 7 tools + Pin + Settings + Welcome + Toasts).
+    eprintln!("[e2e] step: interactive overlay");
     verify_interactive_overlay(&sample_frame, win_rect, win_radius, bounds)?;
+    eprintln!("[e2e] step: interactive pin");
     verify_interactive_pin(&exp_bgra, exp_w, exp_h, out_dir)?;
+    eprintln!("[e2e] step: interactive settings");
     verify_interactive_settings(out_dir, bounds)?;
+    eprintln!("[e2e] step: interactive welcome");
     verify_interactive_welcome(out_dir, bounds)?;
+    eprintln!("[e2e] step: interactive toasts");
     verify_interactive_toasts(&exp_bgra, exp_w, exp_h)?;
+    eprintln!("[e2e] step: tray menu no-activate");
     verify_tray_menu_no_activate_and_auto_dismiss()?;
+    eprintln!("[e2e] step: tray/toast previews");
 
     let tray_t0 = std::time::Instant::now();
     for i in 0..20_usize {
@@ -865,6 +880,10 @@ fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> R
     let sh = ui::settings_window::open_settings_window(host, config::AppConfig::default())?;
     pump_messages();
     std::thread::sleep(std::time::Duration::from_millis(80));
+    // SAFETY: Floats the dialog above the foreground app so the screen snapshot contains it.
+    unsafe {
+        let _ = SetWindowPos(sh, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    }
 
     let mut rc = RECT::default();
     let mut client = RECT::default();
@@ -907,6 +926,18 @@ fn verify_interactive_settings(out_dir: &Path, bounds: win32::ScreenBounds) -> R
     capture::save_bgra_png(&out_dir.join("e2e_settings_dark.png"), &d_bgra, d_w, d_h)?;
     capture::save_bgra_png(&out_dir.join("e2e_settings_en.png"), &d_bgra, d_w, d_h)?;
 
+    // SAFETY: Drops the topmost z-order after snapshot capture.
+    unsafe {
+        let _ = SetWindowPos(
+            sh,
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE,
+        );
+    }
     let (reset_x, reset_y) = ui::settings_window::reset_button_center(cw, ch, scale);
     send_click(sh, reset_x, reset_y);
     pump_messages();
@@ -931,6 +962,10 @@ fn verify_interactive_welcome(out_dir: &Path, bounds: win32::ScreenBounds) -> Re
     let wh = ui::welcome_window::open_welcome_window(host, config::AppConfig::default())?;
     pump_messages();
     std::thread::sleep(std::time::Duration::from_millis(80));
+    // SAFETY: Floats the dialog above the foreground app so the screen snapshot contains it.
+    unsafe {
+        let _ = SetWindowPos(wh, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    }
 
     let mut rc = RECT::default();
     let mut client = RECT::default();
@@ -972,6 +1007,18 @@ fn verify_interactive_welcome(out_dir: &Path, bounds: win32::ScreenBounds) -> Re
     capture::save_bgra_png(&out_dir.join("e2e_welcome_dark.png"), &d_bgra, d_w, d_h)?;
     capture::save_bgra_png(&out_dir.join("e2e_welcome_en.png"), &d_bgra, d_w, d_h)?;
 
+    // SAFETY: Drops the topmost z-order after snapshot capture.
+    unsafe {
+        let _ = SetWindowPos(
+            wh,
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE,
+        );
+    }
     let (start_x, start_y) = ui::welcome_window::start_button_center(cw, ch, scale);
     send_click(wh, start_x, start_y);
     pump_messages();
@@ -1053,7 +1100,17 @@ fn verify_tray_menu_no_activate_and_auto_dismiss() -> Result<(), String> {
         )
         .map_err(|e| format!("CreateWindowExW(SimOverflow) failed: {e}"))?;
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        // SAFETY: Attaches to the foreground thread so SetForegroundWindow works
+        // even when this test process is not the foreground process.
+        let fg_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let cur_thread = GetCurrentThreadId();
+        if fg_thread != 0 && fg_thread != cur_thread {
+            let _ = AttachThreadInput(cur_thread, fg_thread, true);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = AttachThreadInput(cur_thread, fg_thread, false);
+        } else {
+            let _ = SetForegroundWindow(hwnd);
+        }
         hwnd
     };
     pump_messages();

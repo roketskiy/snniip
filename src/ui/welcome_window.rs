@@ -22,7 +22,6 @@ use windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FACTORY_TYPE_SHARED;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM;
 use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL;
-use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_SEMI_BOLD;
 use windows::Win32::Graphics::DirectWrite::DWriteCreateFactory;
 use windows::Win32::Graphics::DirectWrite::IDWriteFactory;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
@@ -85,26 +84,34 @@ use windows::core::w;
 use windows_numerics::Vector2;
 
 use super::mac_controls::BadgeKind;
+use super::mac_controls::ButtonKind;
 use super::mac_controls::ButtonVisualState;
 use super::mac_controls::SettingsPalette;
 use super::mac_controls::configure_frameless_rounded_window;
 use super::mac_controls::current_modifiers;
 use super::mac_controls::draw_app_logo;
-use super::mac_controls::draw_card_surface;
+use super::mac_controls::draw_button;
 use super::mac_controls::draw_hotkey_box;
 use super::mac_controls::draw_mac_switch;
+use super::mac_controls::draw_quiet_card;
 use super::mac_controls::draw_row_divider;
 use super::mac_controls::draw_row_meta;
 use super::mac_controls::draw_segmented_language;
 use super::mac_controls::draw_segmented_theme;
-use super::mac_controls::draw_skeuo_button;
 use super::mac_controls::draw_text;
 use super::mac_controls::draw_win_caption_btn;
+use super::mac_controls::draw_window_shell;
 use super::mac_controls::make_fmt;
 use super::mac_controls::shorten_path_middle;
 use super::mac_controls::solid;
 use super::spring::QpcClock;
 use super::spring::SpringValue;
+use super::theme::RADIUS_CARD;
+use super::theme::TITLEBAR_H;
+use super::theme::TYPE_BODY;
+use super::theme::TYPE_CAPTION;
+use super::theme::TYPE_MICRO;
+use super::theme::TYPE_PAGE_TITLE;
 use crate::config::AppConfig;
 use crate::config::HotkeySpec;
 use crate::config::Language;
@@ -122,8 +129,8 @@ pub const WM_WELCOME_FINISHED: u32 = WM_APP + 24;
 pub const WM_WELCOME_CLOSED: u32 = WM_APP + 25;
 
 const ANIM_TIMER_ID: usize = 1;
-const LOGICAL_W: f32 = 572.0;
-const LOGICAL_H: f32 = 434.0;
+const LOGICAL_W: f32 = 620.0;
+const LOGICAL_H: f32 = 456.0;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ControlHit {
@@ -236,6 +243,8 @@ pub fn open_welcome_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, St
         let scale = window_dpi_scale(hwnd).max(1.0);
         let scaled_w = (LOGICAL_W * scale).round() as i32;
         let scaled_h = (LOGICAL_H * scale).round() as i32;
+        let scaled_w = scaled_w.min((work.right - work.left - 16).max(1));
+        let scaled_h = scaled_h.min((work.bottom - work.top - 16).max(1));
         let sx = work.left + ((work.right - work.left) - scaled_w) / 2;
         let sy = work.top + ((work.bottom - work.top) - scaled_h) / 2;
         let _ = SetWindowPos(hwnd, None, sx, sy, scaled_w, scaled_h, SWP_NOZORDER);
@@ -280,13 +289,38 @@ pub fn open_welcome_window(app_hwnd: HWND, config: AppConfig) -> Result<HWND, St
         let dwrite: IDWriteFactory =
             DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(|e| format!("{e}"))?;
 
-        let fmt_hero_title = make_fmt(&dwrite, 18.5 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, false)?;
-        let fmt_title = make_fmt(&dwrite, 12.8 * scale, DWRITE_FONT_WEIGHT_MEDIUM, false)?;
-        let fmt_sub = make_fmt(&dwrite, 11.0 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
-        let fmt_keycap = make_fmt(&dwrite, 11.2 * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, true)?;
-        let fmt_btn = make_fmt(&dwrite, 12.2 * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
-        let fmt_seg = make_fmt(&dwrite, 11.5 * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
-        let fmt_status = make_fmt(&dwrite, 11.0 * scale, DWRITE_FONT_WEIGHT_NORMAL, false)?;
+        let fmt_hero_title = make_fmt(
+            &dwrite,
+            TYPE_PAGE_TITLE * scale,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            false,
+        )?;
+        let fmt_title = make_fmt(&dwrite, TYPE_BODY * scale, DWRITE_FONT_WEIGHT_MEDIUM, false)?;
+        let fmt_sub = make_fmt(
+            &dwrite,
+            TYPE_CAPTION * scale,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            false,
+        )?;
+        let fmt_keycap = make_fmt(
+            &dwrite,
+            TYPE_CAPTION * scale,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            true,
+        )?;
+        let fmt_btn = make_fmt(&dwrite, TYPE_BODY * scale, DWRITE_FONT_WEIGHT_MEDIUM, true)?;
+        let fmt_seg = make_fmt(
+            &dwrite,
+            TYPE_CAPTION * scale,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            true,
+        )?;
+        let fmt_status = make_fmt(
+            &dwrite,
+            TYPE_MICRO * scale,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            false,
+        )?;
 
         let bool_val = |v: bool| if v { 1.0 } else { 0.0 };
         let theme_val = |t: ThemeMode| match t {
@@ -387,80 +421,63 @@ struct LayoutRects {
 }
 
 fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> LayoutRects {
-    let pad = 20.0 * s;
-    let header_h = 34.0 * s;
+    let compact = client_w < 600.0 * s;
+    let shell = 8.0 * s;
+    let pad_x = if compact { 12.0 * s } else { 16.0 * s };
+    let titlebar_h = TITLEBAR_H * s;
     let header = D2D_RECT_F {
         left: 0.0,
         top: 0.0,
         right: client_w,
-        bottom: header_h,
+        bottom: shell + titlebar_h,
     };
-
-    let cap_size = 24.0 * s;
-    let cap_y = (header_h - cap_size) * 0.5;
+    let cap_w = 32.0 * s;
+    let cap_h = 28.0 * s;
+    let cap_y = shell + (titlebar_h - cap_h) * 0.5;
     let close_btn = D2D_RECT_F {
-        left: client_w - 12.0 * s - cap_size,
+        left: client_w - shell - 8.0 * s - cap_w,
         top: cap_y,
-        right: client_w - 12.0 * s,
-        bottom: cap_y + cap_size,
+        right: client_w - shell - 8.0 * s,
+        bottom: cap_y + cap_h,
     };
     let min_btn = D2D_RECT_F {
-        left: close_btn.left - 4.0 * s - cap_size,
+        left: close_btn.left - 4.0 * s - cap_w,
         top: cap_y,
         right: close_btn.left - 4.0 * s,
-        bottom: cap_y + cap_size,
+        bottom: cap_y + cap_h,
     };
 
-    let logo_size = 40.0 * s;
-    let hero_top = 26.0 * s;
+    let card_l = shell + pad_x;
+    let card_r = client_w - shell - pad_x;
+    let ctl_r = card_r - 20.0 * s;
+    let logo_size = 36.0 * s;
+    let hero_top = shell + titlebar_h + 16.0 * s;
     let hero_logo = D2D_RECT_F {
-        left: pad + 2.0 * s,
+        left: card_l,
         top: hero_top,
-        right: pad + 2.0 * s + logo_size,
+        right: card_l + logo_size,
         bottom: hero_top + logo_size,
     };
     let hero_title = D2D_RECT_F {
-        left: hero_logo.right + 14.0 * s,
+        left: hero_logo.right + 16.0 * s,
         top: hero_top,
         right: min_btn.left - 12.0 * s,
         bottom: hero_logo.bottom,
     };
 
-    let card_l = pad;
-    let card_r = client_w - pad;
-    let row_h = 56.0 * s;
-    let card_top = hero_logo.bottom + 18.0 * s;
-
-    let row1 = D2D_RECT_F {
+    let row_h = (((client_h / s) - 186.0) / 5.0).clamp(44.0, 54.0) * s;
+    let card_top = hero_logo.bottom + 20.0 * s;
+    let mk_row = |top: f32| D2D_RECT_F {
         left: card_l,
-        top: card_top,
+        top,
         right: card_r,
-        bottom: card_top + row_h,
+        bottom: top + row_h,
     };
-    let row2 = D2D_RECT_F {
-        left: card_l,
-        top: row1.bottom,
-        right: card_r,
-        bottom: row1.bottom + row_h,
-    };
-    let row3 = D2D_RECT_F {
-        left: card_l,
-        top: row2.bottom,
-        right: card_r,
-        bottom: row2.bottom + row_h,
-    };
-    let row4 = D2D_RECT_F {
-        left: card_l,
-        top: row3.bottom,
-        right: card_r,
-        bottom: row3.bottom + row_h,
-    };
-    let row5 = D2D_RECT_F {
-        left: card_l,
-        top: row4.bottom,
-        right: card_r,
-        bottom: row4.bottom + row_h,
-    };
+    let row1 = mk_row(card_top);
+    let row2 = mk_row(row1.bottom);
+    let row3 = mk_row(row2.bottom);
+    let row4 = mk_row(row3.bottom);
+    let row5 = mk_row(row4.bottom);
     let setup_card = D2D_RECT_F {
         left: card_l,
         top: card_top,
@@ -468,64 +485,64 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> L
         bottom: row5.bottom,
     };
 
-    let track_w = 186.0 * s;
-    let track_h = 30.0 * s;
+    let track_w = if compact { 160.0 * s } else { 176.0 * s };
+    let track_h = 28.0 * s;
     let mk_seg = |row: D2D_RECT_F| {
         let track = D2D_RECT_F {
-            left: card_r - 14.0 * s - track_w,
+            left: ctl_r - track_w,
             top: (row.top + row.bottom - track_h) * 0.5,
-            right: card_r - 14.0 * s,
+            right: ctl_r,
             bottom: (row.top + row.bottom + track_h) * 0.5,
         };
         let mid_x = (track.left + track.right) * 0.5;
         let left = D2D_RECT_F {
-            left: track.left + 2.5 * s,
-            top: track.top + 2.5 * s,
+            left: track.left + 2.0 * s,
+            top: track.top + 2.0 * s,
             right: mid_x - 1.0 * s,
-            bottom: track.bottom - 2.5 * s,
+            bottom: track.bottom - 2.0 * s,
         };
         let right = D2D_RECT_F {
             left: mid_x + 1.0 * s,
-            top: track.top + 2.5 * s,
-            right: track.right - 2.5 * s,
-            bottom: track.bottom - 2.5 * s,
+            top: track.top + 2.0 * s,
+            right: track.right - 2.0 * s,
+            bottom: track.bottom - 2.0 * s,
         };
         (track, left, right)
     };
     let (lang_track, lang_zh, lang_en) = mk_seg(row1);
-
-    let hotkey_box = D2D_RECT_F {
-        left: card_r - 196.0 * s,
-        top: row2.top + 13.0 * s,
-        right: card_r - 14.0 * s,
-        bottom: row2.bottom - 13.0 * s,
-    };
-    let browse_btn = D2D_RECT_F {
-        left: card_r - 86.0 * s,
-        top: row3.top + 14.0 * s,
-        right: card_r - 14.0 * s,
-        bottom: row3.bottom - 14.0 * s,
-    };
     let (theme_track, theme_light, theme_dark) = mk_seg(row4);
 
-    let toggle_w = 40.0 * s;
-    let toggle_h = 22.0 * s;
+    let hotkey_w = if compact { 148.0 * s } else { 168.0 * s };
+    let hotkey_box = D2D_RECT_F {
+        left: ctl_r - hotkey_w,
+        top: row2.top + 12.0 * s,
+        right: ctl_r,
+        bottom: row2.bottom - 12.0 * s,
+    };
+    let browse_btn = D2D_RECT_F {
+        left: ctl_r - 86.0 * s,
+        top: row3.top + 11.0 * s,
+        right: ctl_r,
+        bottom: row3.bottom - 11.0 * s,
+    };
+    let toggle_w = 44.0 * s;
+    let toggle_h = 24.0 * s;
     let autostart_toggle = D2D_RECT_F {
-        left: card_r - 14.0 * s - toggle_w,
+        left: ctl_r - toggle_w,
         top: (row5.top + row5.bottom - toggle_h) * 0.5,
-        right: card_r - 14.0 * s,
+        right: ctl_r,
         bottom: (row5.top + row5.bottom + toggle_h) * 0.5,
     };
 
-    let btn_bot = client_h - 18.0 * s;
+    let btn_bot = client_h - shell - 16.0 * s;
     let btn_top = btn_bot - 32.0 * s;
     let start_w = match language {
-        Language::Zh => 134.0 * s,
-        Language::En => 122.0 * s,
+        Language::Zh => 140.0 * s,
+        Language::En => 126.0 * s,
     };
     let skip_w = match language {
-        Language::Zh => 112.0 * s,
-        Language::En => 136.0 * s,
+        Language::Zh => 116.0 * s,
+        Language::En => 140.0 * s,
     };
     let start_btn = D2D_RECT_F {
         left: card_r - start_w,
@@ -534,9 +551,9 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> L
         bottom: btn_bot,
     };
     let skip_btn = D2D_RECT_F {
-        left: start_btn.left - skip_w - 10.0 * s,
+        left: start_btn.left - skip_w - 8.0 * s,
         top: btn_top,
-        right: start_btn.left - 10.0 * s,
+        right: start_btn.left - 8.0 * s,
         bottom: btn_bot,
     };
 
@@ -568,12 +585,20 @@ fn compute_layout(client_w: f32, client_h: f32, s: f32, language: Language) -> L
 
 impl WelcomeState {
     fn layout(&self) -> LayoutRects {
-        compute_layout(
+        let mut rects = compute_layout(
             self.client_w,
             self.client_h,
             self.scale,
             self.draft.language,
-        )
+        );
+        if !self.recording_hotkey {
+            let want =
+                super::mac_controls::hotkey_box_width(&self.draft.hotkey.to_string(), self.scale);
+            let max_w = rects.hotkey_box.right - rects.setup_card.left - 160.0 * self.scale;
+            let w = want.min(max_w).max(96.0 * self.scale);
+            rects.hotkey_box.left = rects.hotkey_box.right - w;
+        }
+        rects
     }
 
     fn hit_test(&self, px: f32, py: f32) -> Option<ControlHit> {
@@ -662,26 +687,14 @@ impl WelcomeState {
         let p = SettingsPalette::for_mode(self.draft.theme);
         let rects = self.layout();
 
-        // SAFETY: Draws unified micro-skeuomorphic Welcome UI within active Direct2D target.
+        // SAFETY: Draws the token-based Welcome page within the active Direct2D target.
         unsafe {
             self.rt.BeginDraw();
-            self.rt.Clear(Some(&p.win_bg));
+            draw_window_shell(&self.rt, self.client_w, self.client_h, &p, s);
 
-            let br_text = solid(&self.rt, p.text_primary)?;
-            let br_sub = solid(&self.rt, p.text_secondary)?;
-            let br_card = solid(&self.rt, p.card_bg)?;
-            let br_shadow = solid(&self.rt, p.card_shadow)?;
-            let br_border = solid(&self.rt, p.card_border)?;
-            let br_hi = solid(&self.rt, p.card_highlight)?;
-            let br_div = solid(&self.rt, p.divider)?;
-            let br_accent = solid(&self.rt, p.accent)?;
-            let br_white = solid(&self.rt, p.white)?;
-            let br_track = solid(&self.rt, p.track_bg)?;
-            let br_track_bd = solid(&self.rt, p.track_border)?;
-            let br_switch_off = solid(&self.rt, p.switch_off)?;
+            let br_text = solid(&self.rt, p.text_base.to_d2d())?;
+            let br_sub = solid(&self.rt, p.text_muted.to_d2d())?;
 
-            // Top-right Windows caption controls directly on the unified surface.
-            let pad = 20.0 * s;
             draw_win_caption_btn(
                 &self.rt,
                 &self.stroke_round,
@@ -701,12 +714,13 @@ impl WelcomeState {
                 s,
             );
 
-            // Clean Hero section: 40x40 viewfinder icon + centered welcome title.
+            // Hero: neutral app tile + page title.
             draw_app_logo(
                 &self.rt,
                 &self.factory,
                 &self.stroke_round,
                 rects.hero_logo,
+                &p,
                 s,
             )?;
             draw_text(
@@ -717,24 +731,15 @@ impl WelcomeState {
                 pick(lang, "欢迎使用 Snniip", "Welcome to Snniip"),
             );
 
-            // Unified 5-row quick setup card.
-            draw_card_surface(
-                &self.rt,
-                rects.setup_card,
-                12.0 * s,
-                &br_shadow,
-                &br_card,
-                &br_border,
-                &br_hi,
-                s,
-            );
-            let div_indent = pad + 50.0 * s;
-            draw_row_divider(&self.rt, rects.row1, div_indent, &br_div, s);
-            draw_row_divider(&self.rt, rects.row2, div_indent, &br_div, s);
-            draw_row_divider(&self.rt, rects.row3, div_indent, &br_div, s);
-            draw_row_divider(&self.rt, rects.row4, div_indent, &br_div, s);
+            // One quiet grouped card with hairline row dividers.
+            draw_quiet_card(&self.rt, rects.setup_card, RADIUS_CARD * s, &p, s);
+            let div_l = rects.setup_card.left + 52.0 * s;
+            let div_r = rects.setup_card.right - 20.0 * s;
+            for row in [rects.row1, rects.row2, rects.row3, rects.row4] {
+                draw_row_divider(&self.rt, row, div_l, div_r, &p, s);
+            }
 
-            // Row 1: Interface Language (first row so any user can switch immediately).
+            // Row 1: Interface language (first, so anyone can switch immediately).
             draw_row_meta(
                 &self.rt,
                 &self.factory,
@@ -751,7 +756,8 @@ impl WelcomeState {
                     "切换界面语言 · Switch UI language",
                     "Display language for menus and UI",
                 ),
-                rects.lang_track.left - 14.0 * s,
+                rects.lang_track.left - 12.0 * s,
+                &p,
                 s,
             )?;
             draw_segmented_language(
@@ -763,10 +769,6 @@ impl WelcomeState {
                 lang,
                 self.seg_lang.value,
                 &p,
-                &br_track,
-                &br_track_bd,
-                &br_text,
-                &br_sub,
                 s,
             )?;
 
@@ -796,6 +798,7 @@ impl WelcomeState {
                     )
                 },
                 rects.hotkey_box.left - 12.0 * s,
+                &p,
                 s,
             )?;
             let hk_label = self.draft.hotkey.to_string();
@@ -808,9 +811,6 @@ impl WelcomeState {
                 self.hovered == Some(ControlHit::HotkeyBox),
                 lang,
                 &p,
-                &br_accent,
-                &br_text,
-                &br_sub,
                 s,
             )?;
 
@@ -829,21 +829,21 @@ impl WelcomeState {
                 pick(lang, "默认保存目录", "Default Save Folder"),
                 &path_sub,
                 rects.browse_btn.left - 12.0 * s,
+                &p,
                 s,
             )?;
-            draw_skeuo_button(
+            draw_button(
                 &self.rt,
                 &self.fmt_btn,
                 rects.browse_btn,
                 pick(lang, "更改...", "Browse..."),
                 self.btn_state(ControlHit::BrowseDir),
-                false,
+                ButtonKind::Neutral,
                 &p,
-                &br_text,
                 s,
             )?;
 
-            // Row 4: Theme appearance.
+            // Row 4: Appearance.
             draw_row_meta(
                 &self.rt,
                 &self.factory,
@@ -860,7 +860,8 @@ impl WelcomeState {
                     "可随时在托盘菜单打开设置进行切换",
                     "Can also be changed anytime in Settings",
                 ),
-                rects.theme_track.left - 14.0 * s,
+                rects.theme_track.left - 12.0 * s,
+                &p,
                 s,
             )?;
             draw_segmented_theme(
@@ -875,10 +876,6 @@ impl WelcomeState {
                 lang,
                 self.seg_theme.value,
                 &p,
-                &br_track,
-                &br_track_bd,
-                &br_text,
-                &br_sub,
                 s,
             )?;
 
@@ -899,31 +896,30 @@ impl WelcomeState {
                     "随系统静默驻留托盘，不打扰日常使用",
                     "Stay silently in tray on sign-in with zero clutter",
                 ),
-                rects.autostart_toggle.left - 14.0 * s,
+                rects.autostart_toggle.left - 12.0 * s,
+                &p,
                 s,
             )?;
             draw_mac_switch(
                 &self.rt,
                 rects.autostart_toggle,
                 self.sw_autostart.value,
-                &br_accent,
-                &br_switch_off,
-                &br_shadow,
-                &br_white,
                 self.hovered == Some(ControlHit::ToggleAutoStart),
+                &p,
                 s,
             );
 
-            // Optional transient feedback note when recording a hotkey or picking a folder.
+            // Transient feedback note (muted, single place).
             if let Some(ref note) = self.status_note {
-                let dot_x = pad + 4.0 * s;
+                let dot_br = solid(&self.rt, p.text_faint.to_d2d())?;
+                let dot_x = rects.setup_card.left + 4.0 * s;
                 let dot_y = (rects.skip_btn.top + rects.skip_btn.bottom) * 0.5;
                 let dot = D2D1_ELLIPSE {
                     point: Vector2 { X: dot_x, Y: dot_y },
                     radiusX: 3.0 * s,
                     radiusY: 3.0 * s,
                 };
-                self.rt.FillEllipse(&dot, &br_accent);
+                self.rt.FillEllipse(&dot, &dot_br);
                 draw_text(
                     &self.rt,
                     &self.fmt_status,
@@ -938,27 +934,25 @@ impl WelcomeState {
                 );
             }
 
-            // Bottom action buttons.
-            draw_skeuo_button(
+            // Footer: quiet ghost skip + the single primary action.
+            draw_button(
                 &self.rt,
                 &self.fmt_btn,
                 rects.skip_btn,
                 pick(lang, "跳过使用默认", "Skip with Defaults"),
                 self.btn_state(ControlHit::SkipDefault),
-                false,
+                ButtonKind::Ghost,
                 &p,
-                &br_text,
                 s,
             )?;
-            draw_skeuo_button(
+            draw_button(
                 &self.rt,
                 &self.fmt_btn,
                 rects.start_btn,
                 pick(lang, "开始使用 Snniip", "Get Started"),
                 self.btn_state(ControlHit::StartUsing),
-                true,
+                ButtonKind::Primary,
                 &p,
-                &br_white,
                 s,
             )?;
 

@@ -1,8 +1,8 @@
 # Snniip
 
-**Snniip** 是一款面向 Windows 的原生超轻量截图工具——单文件仅 **~0.9 MB**，后台驻留内存低至 **0.07–0.13 MB**，融合 **Mac 微拟物质感、轻弹簧动效** 与 **Windows 11 原生圆角自适应**。
+**Snniip** 是一款面向 Windows 的原生超轻量截图工具——单文件仅 **~0.9 MB**，后台驻留内存低至 **0.07–0.13 MB**，融合 **中性克制的界面质感、轻弹簧动效** 与 **Windows 11 原生圆角自适应**。
 
-**Snniip** is an ultra-lightweight, native Windows screenshot utility (**~0.9 MB** single binary, **0.07–0.13 MB** idle background memory) crafted with a **Mac micro-skeuomorphic UI**, crisp spring animations, and **Windows 11 rounded-corner adaptation**.
+**Snniip** is an ultra-lightweight, native Windows screenshot utility (**~0.9 MB** single binary, **0.07–0.13 MB** idle background memory) crafted with a **calm neutral UI**, crisp spring animations, and **Windows 11 rounded-corner adaptation**.
 
 [简体中文](#简体中文) · [English](#english)
 
@@ -12,11 +12,11 @@
 
 ### 界面预览
 
-| 首次使用欢迎页（浅色陶瓷 · 中文） | 首次使用欢迎页（深色玻璃 · English） |
+| 首次使用欢迎页（浅色 · 中文） | 首次使用欢迎页（深色 · English） |
 | :---: | :---: |
 | ![欢迎页浅色](docs/screenshots/welcome-zh-light.png) | ![欢迎页深色](docs/screenshots/welcome-en-dark.png) |
 
-| 设置中心（浅色陶瓷 · 中文） | 设置中心（深色玻璃 · English） |
+| 设置中心（浅色 · 中文） | 设置中心（深色 · English） |
 | :---: | :---: |
 | ![设置页浅色](docs/screenshots/settings-zh-light.png) | ![设置页深色](docs/screenshots/settings-en-dark.png) |
 
@@ -29,7 +29,7 @@
 - **极致轻量与零轮询后台**：采用进程隔离架构——常驻系统托盘的宿主进程完全不加载 D3D11 / DXGI / Direct2D 图形驱动，空闲私有工作集仅约 **0.13 MB**；截图遮罩、设置页与向导界面均以按需拉起的短生命周期硬件加速进程运行，用完即释放。
 - **即按即截与即时反应**：按下全局快捷键（默认 `Alt + A`）瞬间抓屏并进入交互选区；支持 **11×11 像素放大镜** 与实时尺寸/圆角角标。
 - **Windows 11 窗口圆角自适应**：自动识别鼠标悬停的桌面窗口，截图与导出时贴合 Win11 原生圆角并保留平滑抗锯齿透明边缘（可在设置中按需开关）。
-- **Mac 微拟物双主题 & 中英双语**：支持 **浅色陶瓷** 与 **深色玻璃** 两种材质主题，以及 **简体中文 / English** 实时切换，配置保存在 `%APPDATA%\snniip\config.toml`。
+- **中性双主题 & 中英双语**：支持 **浅色** 与 **深色** 中性主题，以及 **简体中文 / English** 实时切换，配置保存在 `%APPDATA%\snniip\config.toml`。
 - **实用标注与快捷工具栏**：提供矩形、椭圆、箭头、画笔、马赛克、序号标注与文字输入 7 种工具，支持细/中/粗三档线宽、6 色调色板与撤销/重做。
 - **桌面贴图置顶（Pin）**：一键将截图悬浮置顶于桌面最前，支持鼠标滚轮缩放、左键拖拽移动、右键切换透明度（100% / 85% / 65%）、快速复制与另存为 PNG。
 - **双格式剪贴板写入**：复制到剪贴板时同时写入透明通道 `PNG` 与兼容旧应用的 `CF_DIB` 格式，并支持开启「复制时自动归档保存」至默认目录（默认 `%USERPROFILE%\Pictures\Snniip`）。
@@ -67,7 +67,7 @@ flowchart LR
 
 - **默认截图快捷键**：`Alt + A`（可在首次使用向导或「设置」中自定义任意组合键）
 - **左键点击 / 双击托盘图标**：立即开始截图
-- **右键点击托盘图标**：打开微拟物右键菜单（立即截图、延迟 3 秒截图、打开保存目录、设置、开机自启动、退出）
+- **右键点击托盘图标**：打开自绘右键菜单（立即截图、延迟 3 秒截图、打开保存目录、设置、开机自启动、退出）
 
 #### 截图过程中
 
@@ -125,7 +125,7 @@ flowchart LR
 - **Ultra-Light & Zero-Polling Background Footprint**: Built with a strict process-isolation architecture—the resident tray host never loads D3D11, DXGI, or Direct2D GPU drivers, keeping idle private working set around **0.13 MB**. Capture overlay, Settings, and First-Run Setup each launch in short-lived hardware-accelerated worker processes and exit cleanly when done.
 - **Instant Capture & Snappy Response**: Press the global hotkey (default `Alt + A`) to freeze the desktop in milliseconds with a smooth spring selection box, an **11×11 pixel magnifier loupe**, and live pixel dimension/radius badges.
 - **Windows 11 Rounded-Corner Adaptation**: Automatically detects desktop windows under the cursor and preserves anti-aliased Win11 rounded corners with transparent alpha edges (toggleable in Settings).
-- **Mac Micro-Skeuomorphic UI & Bilingual Support**: Switch live between **Light** and **Dark** surfaces and **简体中文 / English** across the Welcome setup, Settings, tray menu, tooltips, dialogs, and toast notifications. Settings are stored in `%APPDATA%\snniip\config.toml`.
+- **Neutral Light/Dark Themes & Bilingual Support**: Switch live between **Light** and **Dark** neutral surfaces and **简体中文 / English** across the Welcome setup, Settings, tray menu, tooltips, dialogs, and toast notifications. Settings are stored in `%APPDATA%\snniip\config.toml`.
 - **Focused Annotation Suite**: Rectangle, Ellipse, Arrow, Freehand Pen, Mosaic blur, Step counter badges, and Text annotations with 3 stroke weights, a 6-color palette, and Undo/Redo.
 - **Always-on-Top Desktop Pin**: Float any capture above all windows; drag to move, scroll to zoom, right-click to adjust opacity (`100%` / `85%` / `65%`), copy, or save as PNG.
 - **Dual-Format Clipboard Output**: Writes both alpha-preserving `PNG` and legacy-compatible `CF_DIB` simultaneously, with optional **Auto-Save on Copy** to your default folder (`%USERPROFILE%\Pictures\Snniip` by default).

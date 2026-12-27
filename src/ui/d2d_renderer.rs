@@ -1111,11 +1111,7 @@ impl D2dRenderer {
                 }
 
                 if btn.id == ToolbarButtonId::CopyConfirm {
-                    let fill_c = if is_hovered {
-                        Color::rgba8(26, 146, 255, 1.0)
-                    } else {
-                        state.theme.btn_active_top
-                    };
+                    let fill_c = state.theme.btn_active_top;
                     self.set_brush_alpha(fill_c, alpha);
                     self.d2d_context
                         .FillRoundedRectangle(&btn_rr, &self.solid_brush);
